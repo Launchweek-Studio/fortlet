@@ -1,0 +1,40 @@
+#!/bin/sh
+# A stand-in for the Antigravity CLI (agy), for tests. It never touches the network or a real account.
+# Which behaviour it plays is read from a file named "scenario" in the folder it is run from:
+#   ok (a research answer with sources), opinion (a plain answer, no searches), quota, signed-out,
+#   runaway (never stops searching), deadline (agy's own time limit), hang
+# (The app passes almost no environment variables to a CLI, on purpose, so a file is how a test picks the behaviour.)
+scenario=$(cat "$(dirname "$0")/scenario" 2>/dev/null || echo ok)
+if [ "$1" = "login" ]; then
+  [ "$scenario" = "signed-out" ] && { echo "Not signed in"; exit 1; }
+  echo "Signed in"; exit 0
+fi
+[ "$1" = "--version" ] && { echo "agy 0.0.0 (stand-in for tests)"; exit 0; }
+[ "$1" = "usage" ] && { printf 'Gemini Models\tWeekly Limit Remaining\t100%%\t2099-01-01T00:00:00Z\n'; exit 0; }
+search() { printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"step_index\":$1,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"search_web\",\"tool_info\":{\"name\":\"search_web\",\"parameters\":{\"query\":\"query $1\"}}}}"; }
+printf '%s\n' '{"event":"init","conversation_id":"fake","init":{"tools":["search_web"]}}'
+case "$scenario" in
+  ok)
+    search 1; sleep 1; search 2; sleep 1
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"partial"}}'
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"Summary, dated 2026-12-18: the Sony a6400 and Canon EOS R8 are the two best budget picks for real estate work.\n\n- Sony a6400: about $898 body only, pair it with a 10-18mm wide lens.\n- Canon EOS R8: about $1,299 body only, full frame, pair it with the RF 15-30mm.\n\nSources\n1. Sony a6400 at B&H - https://www.bhphotovideo.com/c/product/1453768-REG/sony_ilce_6400_b_alpha_a6400_mirrorless_digital_camera.html - 2026-11-02\n2. Best cameras for real estate - https://reviews.invalid/buying-guides - undated\n"}}'
+    ;;
+  opinion)
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"(Stand-in answer for tests, not the real Gemini.) Pick the one whose data model fits: a relational database with SQL suits most small SaaS products, a document store suits chat-like or offline-first apps. Check pricing at your expected scale before committing."}}'
+    ;;
+  quota)
+    search 1
+    echo "error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 166h23m2s." >&2
+    echo 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached.","status":"RESOURCE_EXHAUSTED","error_code":429}' >&2
+    printf '%s\n' '{"event":"result","result":{"status":"ERROR","response":"","error":"quota"}}'
+    ;;
+  runaway)
+    i=1; while [ $i -le 40 ]; do search $i; i=$((i+1)); sleep 0.05; done; sleep 30
+    ;;
+  deadline)
+    echo "[agy] print timeout after 10m0s with turn in progress; returning partial output" >&2
+    echo 'AGY_ERROR: {"short_error":"print timeout","status":"DEADLINE_EXCEEDED","retryable":false,"reason":"print_timeout"}' >&2
+    exit 3
+    ;;
+  hang) sleep 600 ;;
+esac

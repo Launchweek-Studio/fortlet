@@ -1,0 +1,36 @@
+#!/bin/sh
+# A stand-in for the Grok Build CLI (grok), for tests. It never touches the network or a real account.
+# Which behaviour it plays is read from a file named "scenario" in the folder it is run from:
+#   ok (answers, with a post link when asked to search X), no-x-search (says X search is unavailable),
+#   wants-command (drops its answer, like the real tool, unless running commands was taken away), quota, signed-out, hang
+scenario=$(cat "$(dirname "$0")/scenario" 2>/dev/null || echo ok)
+[ "$1" = "--version" ] && { echo "grok 0.0.0 (stand-in for tests)"; exit 0; }
+[ "$1" = "usage" ] && { echo "Plan: Stand-in"; exit 0; }
+if [ "$1" = "whoami" ]; then
+  [ "$scenario" = "signed-out" ] && { echo "Not logged in. Run: grok login"; exit 1; }
+  echo "stand-in@example.com"; exit 0
+fi
+prompt="$2" # grok -p <prompt> ...
+case "$scenario" in
+  ok)
+    case "$prompt" in
+      *"X search"*) printf '%s\n' '{"result":"@standin (2019-12-31): a post about the topic. https://x.com/standin/status/1212092628029698048","is_error":false}' ;;
+      *) printf '%s\n' '{"result":"Stand-in Grok answer.","is_error":false}' ;;
+    esac
+    ;;
+  no-x-search) printf '%s\n' '{"result":"X_SEARCH_UNAVAILABLE","is_error":false}' ;;
+  wants-command)
+    case "$*" in
+      *"--disallowed-tools run_terminal_cmd"*) printf '%s\n' '{"result":"Stand-in Grok answer.","is_error":false}' ;;
+      *)
+        echo "permission required: Execute was not run, as a headless run cannot ask for approval" >&2
+        printf '%s\n' '{"result":"Checking the word count.","stopReason":"cancelled","is_error":true}'
+        ;;
+    esac
+    ;;
+  quota)
+    echo "Error: rate limit exceeded for this account. Try again in 2h." >&2
+    exit 1
+    ;;
+  hang) sleep 600 ;;
+esac

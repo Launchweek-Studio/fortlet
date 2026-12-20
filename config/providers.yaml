@@ -1,0 +1,26 @@
+last_reviewed: 2026-12-17
+providers:
+  claude:
+    enabled: true
+    strengths: [reasoning, planning, writing, editing, coding, analysis, synthesis, quick web lookups]
+  chatgpt:
+    enabled: true
+    adapter: codex_cli
+    cost: plan_quota
+    strengths: [image generation, image editing, second opinion on code]
+  gemini:
+    enabled: true
+    adapter: antigravity_cli
+    cost: plan_quota
+    strengths: [google-grounded web research, many-source comparison, very long documents, backup image generation]
+  grok:
+    enabled: true
+    adapter: grok_build_cli
+    fallback: xai_api
+    cost: plan_quota         # metered on the API fallback
+    strengths: [live X search, reactions on X, specific X accounts and posts]
+  open:                      # your own open AI model. It joins the team once you pick one in the Model library or in Settings
+    enabled: true
+    adapter: ollama          # or hugging_face, whichever place is chosen in Settings
+    cost: free on this Mac, real money on Hugging Face
+    strengths: [sorting and tagging, extracting, rewriting, rough first drafts, a quick independent opinion]

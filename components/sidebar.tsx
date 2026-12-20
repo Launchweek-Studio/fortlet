@@ -1,0 +1,257 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { Activity, BarChart3, Columns2, Library, Menu, Moon, MoreHorizontal, Pencil, Plus, Rows2, Search, Settings, Sun, Trash2 } from "lucide-react";
+import { conversationCost, removeConversation, renameConversation } from "@/app/actions";
+import { ChatMark } from "@/components/chat-mark";
+import { listenLive, useMarks } from "@/components/live";
+import { DRAG_CHAT, openBeside, openChat, openNew, SIDE_BY_SIDE, useSideBySide } from "@/components/side-by-side-state";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { toast } from "@/components/toaster";
+import { Input } from "@/components/ui/input";
+import { panelsOf } from "@/lib/layout";
+import { cn } from "@/lib/utils";
+
+export interface SidebarItem { id: string; title: string; updatedAt: number }
+
+const PAGES = [
+  { href: "/models", label: "Model library", Icon: Library },
+  { href: "/usage", label: "Usage", Icon: BarChart3 },
+  { href: "/providers", label: "Providers", Icon: Activity },
+  { href: "/settings", label: "Settings", Icon: Settings },
+];
+const DAY = 86_400_000;
+const GROUPS = ["Today", "Yesterday", "Last 7 days", "Older"] as const;
+function groupOf(time: number, startOfToday: number) {
+  if (time >= startOfToday) return "Today";
+  if (time >= startOfToday - DAY) return "Yesterday";
+  if (time >= startOfToday - 7 * DAY) return "Last 7 days";
+  return "Older";
+}
+
+export function Sidebar({ conversations }: { conversations: SidebarItem[] }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [open, setOpen] = useState(false); // phones only
+  const [search, setSearch] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<{ id: string; cost: number } | null>(null); // row asking "Delete?", and what that chat spent
+  const [dark, setDark] = useState(true);
+
+  useEffect(() => setDark(document.documentElement.classList.contains("dark")), []);
+  useEffect(() => setOpen(false), [pathname]);
+
+  // While "Side by side" is on, a chat opens in a panel instead of on a page of its own.
+  const panels = useSideBySide(), sideBySide = panels?.on ?? false;
+  const activeChat = panels && panelsOf(panels.layout).find((p) => p.id === panels.active)?.chat;
+  const current = pathname === SIDE_BY_SIDE ? activeChat : pathname.startsWith("/c/") ? pathname.slice(3) : null;
+  const known = panels !== null;
+  useEffect(() => { // the switch was flipped, or an old link, a bookmark, the Back button or Fortlet's own address leads to the other way of showing chats
+    if (known && !sideBySide && pathname === SIDE_BY_SIDE) router.replace(activeChat ? `/c/${activeChat}` : "/");
+    if (!sideBySide || (pathname !== "/" && !pathname.startsWith("/c/"))) return;
+    if (pathname !== "/") openChat(pathname.slice(3));
+    router.replace(SIDE_BY_SIDE);
+  }, [known, sideBySide, pathname, activeChat, router]);
+  const toPanels = () => { setOpen(false); if (pathname !== SIDE_BY_SIDE) router.push(SIDE_BY_SIDE); };
+  const go = (id: string) => { if (sideBySide) { openChat(id); toPanels(); } else router.push(`/c/${id}`); };
+  const goNew = () => { if (sideBySide) { openNew(); toPanels(); } else router.push("/"); };
+  // A plain click. With Cmd or the middle button the browser opens a new tab, as everywhere.
+  const instead = (act: () => void) => (e: React.MouseEvent) => { if (!sideBySide || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); act(); };
+
+  const marks = useMarks();
+  const needMe = Object.values(marks).filter((m) => m !== "working").length;
+  // Any chat that starts, ends or gets its name changes this list, and perhaps who pays and the notices above the chat.
+  useEffect(() => {
+    let wait: ReturnType<typeof setTimeout>, wasLost = false;
+    const stop = listenLive((m) => {
+      const changed = m.type === "event" ? ["start", "done", "title", "notice", "error"].includes(m.event.type) : m.type === "snapshot" && wasLost;
+      if (m.type === "lost") wasLost = true;
+      if (m.type === "snapshot") wasLost = false;
+      if (!changed) return;
+      clearTimeout(wait);
+      wait = setTimeout(() => router.refresh(), 100); // several chats at once need one refresh, not one each
+    });
+    return () => { clearTimeout(wait); stop(); };
+  }, [router]);
+  // A chat that began between loading this page and connecting is not in the list yet.
+  const missing = Object.keys(marks).some((id) => !conversations.some((c) => c.id === id));
+  useEffect(() => { if (missing) router.refresh(); }, [missing, router]);
+
+  // Cmd+K (Ctrl+K) jumps to the search box. Cmd+Shift+O starts a new chat.
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "k" && !e.shiftKey) {
+        e.preventDefault();
+        setOpen(true);
+        requestAnimationFrame(() => { searchBox.current?.focus(); searchBox.current?.select(); });
+      } else if (key === "o" && e.shiftKey) {
+        e.preventDefault();
+        goNew();
+        if (!sideBySide) document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.focus(); // already on a new chat
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [router, sideBySide, pathname]);
+
+  function toggleTheme() {
+    const next = !dark;
+    setDark(next);
+    document.documentElement.classList.toggle("dark", next);
+    localStorage.theme = next ? "dark" : "light";
+  }
+
+  async function saveTitle(id: string, title: string) {
+    setEditing(null);
+    await renameConversation(id, title).catch(() => toast("Could not rename that conversation. Try again."));
+  }
+
+  async function askToDelete(id: string) {
+    try {
+      setDeleting({ id, cost: await conversationCost(id) });
+    } catch {
+      toast("Could not check what that conversation cost. Try again.");
+    }
+  }
+
+  async function remove(id: string) {
+    setDeleting(null);
+    try {
+      await removeConversation(id);
+      if (pathname === `/c/${id}`) router.push("/");
+    } catch {
+      toast("Could not delete that conversation. Try again.");
+    }
+  }
+
+  const startOfToday = new Date().setHours(0, 0, 0, 0);
+  const shown = conversations.filter((c) => c.title.toLowerCase().includes(search.trim().toLowerCase()));
+
+  return (
+    <>
+      <title>{needMe ? `(${needMe}) Fortlet` : "Fortlet"}</title>
+      <Button variant="ghost" size="icon" aria-label="Open sidebar" className="fixed left-2 top-2 z-30 md:hidden" onClick={() => setOpen(true)}>
+        <Menu />
+      </Button>
+      {open && <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setOpen(false)} />}
+      <aside className={cn(
+        "fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r bg-sidebar text-sidebar-foreground transition-transform md:static md:translate-x-0",
+        open ? "translate-x-0" : "-translate-x-full",
+      )}>
+        <div className="flex items-center justify-between p-3">
+          <Link href={sideBySide ? SIDE_BY_SIDE : "/"} className="px-1 font-semibold">Fortlet</Link>
+          <Button variant="ghost" size="icon" aria-label={dark ? "Switch to light mode" : "Switch to dark mode"} onClick={toggleTheme}>
+            {dark ? <Sun /> : <Moon />}
+          </Button>
+        </div>
+        <div className="space-y-2 px-3 pb-2">
+          <Button variant="outline" className="w-full justify-start" nativeButton={false} render={<Link href="/" onClick={instead(goNew)} />}>
+            <Plus /> New chat <kbd className="ml-auto font-sans text-xs text-muted-foreground">⌘⇧O</kbd>
+          </Button>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              ref={searchBox}
+              aria-label="Search conversations"
+              placeholder="Search"
+              className="pl-8 pr-9"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && shown[0]) { go(shown[0].id); setSearch(""); } // open the top match
+                if (e.key === "Escape") setSearch("");
+              }}
+            />
+            <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 font-sans text-xs text-muted-foreground">⌘K</kbd>
+          </div>
+        </div>
+        <nav aria-label="Conversations" className="flex-1 overflow-y-auto px-2 pb-3">
+          {shown.length === 0 && (
+            <p className="px-2 py-6 text-center text-sm text-muted-foreground">{conversations.length ? "No matches" : "No conversations yet"}</p>
+          )}
+          {GROUPS.map((group) => {
+            const items = shown.filter((c) => groupOf(c.updatedAt, startOfToday) === group);
+            if (!items.length) return null;
+            return (
+              <section key={group} className="mt-3">
+                <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{group}</h2>
+                <ul>
+                  {items.map((c) => (
+                    <li key={c.id} className={cn("group flex items-center rounded-md hover:bg-sidebar-accent", current === c.id && "bg-sidebar-accent")}>
+                      {editing === c.id ? (
+                        <Input
+                          autoFocus
+                          aria-label="Conversation title"
+                          defaultValue={c.title}
+                          className="h-8"
+                          onFocus={(e) => e.target.select()}
+                          onBlur={(e) => saveTitle(c.id, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") e.currentTarget.blur();
+                            if (e.key === "Escape") setEditing(null);
+                          }}
+                        />
+                      ) : deleting?.id === c.id && deleting.cost > 0 ? (
+                        <div className="w-full rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm">
+                          <p id="delete-cost">
+                            This chat spent <strong>{deleting.cost < 0.01 ? "less than $0.01" : `$${deleting.cost.toFixed(2)}`}</strong> on API credits. Are you sure you want to delete it?
+                          </p>
+                          <p className="mt-1 text-xs text-muted-foreground">You can&apos;t undo this. Anything it spent this month stops counting toward your limit.</p>
+                          <div className="mt-2 flex gap-1">
+                            <Button size="xs" variant="destructive" onClick={() => remove(c.id)}>Delete anyway</Button>
+                            <Button size="xs" variant="ghost" autoFocus aria-describedby="delete-cost" onClick={() => setDeleting(null)}>Keep</Button>
+                          </div>
+                        </div>
+                      ) : deleting?.id === c.id ? (
+                        <div className="flex w-full items-center gap-1 py-0.5 pl-2 pr-1 text-sm">
+                          <span className="flex-1">Delete for good?</span>
+                          <Button size="xs" variant="destructive" autoFocus onClick={() => remove(c.id)}>Delete</Button>
+                          <Button size="xs" variant="ghost" onClick={() => setDeleting(null)}>Keep</Button>
+                        </div>
+                      ) : (
+                        <>
+                          <Link href={`/c/${c.id}`} aria-current={current === c.id ? "true" : undefined} onClick={instead(() => go(c.id))} onDragStart={(e) => e.dataTransfer.setData(DRAG_CHAT, c.id)} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-sm">
+                            <span className="min-w-0 flex-1 truncate">{c.title}</span>
+                            <ChatMark mark={marks[c.id]} />
+                          </Link>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              aria-label={`Options for ${c.title}`}
+                              className="mr-1 rounded p-1 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100"
+                            >
+                              <MoreHorizontal className="size-4" />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent className={sideBySide ? "w-44" : "w-36"}>
+                              {sideBySide && <DropdownMenuItem onClick={() => { openBeside(c.id, "right"); toPanels(); }}><Columns2 /> Open on the right</DropdownMenuItem>}
+                              {sideBySide && <DropdownMenuItem onClick={() => { openBeside(c.id, "down"); toPanels(); }}><Rows2 /> Open below</DropdownMenuItem>}
+                              <DropdownMenuItem onClick={() => setEditing(c.id)}><Pencil /> Rename</DropdownMenuItem>
+                              <DropdownMenuItem variant="destructive" onClick={() => askToDelete(c.id)}><Trash2 /> Delete</DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+        </nav>
+        <nav aria-label="App pages" className="border-t p-2">
+          {PAGES.map(({ href, label, Icon }) => (
+            <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined} className={cn("flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-sidebar-accent", pathname === href && "bg-sidebar-accent")}>
+              <Icon className="size-4 text-muted-foreground" /> {label}
+            </Link>
+          ))}
+        </nav>
+      </aside>
+    </>
+  );
+}

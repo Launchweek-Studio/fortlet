@@ -1,0 +1,34 @@
+#!/bin/sh
+# A stand-in for the Codex CLI (codex), for tests. It never touches the network or a real account.
+# Which behaviour it plays is read from a file named "scenario" in the folder it is run from:
+#   ok (answers, and saves a picture when asked for an image), quota, signed-out, hang
+scenario=$(cat "$(dirname "$0")/scenario" 2>/dev/null || echo ok)
+[ "$1" = "--version" ] && { echo "codex-cli 0.0.0 (stand-in for tests)"; exit 0; }
+if [ "$1" = "login" ]; then
+  [ "$scenario" = "signed-out" ] && { echo "Not logged in"; exit 1; }
+  echo "Logged in using ChatGPT"; exit 0
+fi
+# codex exec ... --output-last-message <file> <prompt>: find the answer file and the prompt (the last argument).
+answer_file=""; prompt=""
+while [ $# -gt 0 ]; do
+  [ "$1" = "--output-last-message" ] && answer_file="$2"
+  prompt="$1"; shift
+done
+case "$scenario" in
+  ok)
+    printf '%s\n' '{"type":"thread.started","thread_id":"fake"}'
+    case "$prompt" in
+      *"image generation"*)
+        mkdir -p out && printf 'not a real picture, only a stand-in' > out/stand-in.png
+        text="Saved the image at [out/stand-in.png](</tmp/somewhere/out/stand-in.png>)." ;;
+      *) text="Stand-in ChatGPT answer." ;;
+    esac
+    printf '%s\n' "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"$text\"}}"
+    [ -n "$answer_file" ] && printf '%s\n' "$text" > "$answer_file"
+    ;;
+  quota)
+    echo "You've hit your usage limit. Upgrade to Pro or try again at 9:00 PM." >&2
+    exit 1
+    ;;
+  hang) sleep 600 ;;
+esac

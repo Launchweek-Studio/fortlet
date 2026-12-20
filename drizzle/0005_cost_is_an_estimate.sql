@@ -1,0 +1,1 @@
+ALTER TABLE `delegations` ADD `cost_estimated` integer;

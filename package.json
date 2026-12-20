@@ -1,0 +1,52 @@
+{
+  "name": "fortlet",
+  "private": true,
+  "version": "1.0.0",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "env -u ANTHROPIC_API_KEY -u XAI_API_KEY -u HF_TOKEN next dev -H 127.0.0.1 -p 3100",
+    "build": "next build",
+    "start": "env -u ANTHROPIC_API_KEY -u XAI_API_KEY -u HF_TOKEN next start -H 127.0.0.1 -p 3100",
+    "doctor": "env -u ANTHROPIC_API_KEY -u XAI_API_KEY -u HF_TOKEN tsx scripts/doctor.ts",
+    "test": "vitest run",
+    "test:smoke": "playwright test",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.351",
+    "@base-ui/react": "^1.9.0",
+    "better-sqlite3": "^13.2.0",
+    "class-variance-authority": "^0.7.1",
+    "cn": "^0.5.2",
+    "drizzle-orm": "^0.45.4",
+    "lucide-react": "^1.93.0",
+    "next": "16.5.2",
+    "openai": "^7.77.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "shadcn": "^4.24.1",
+    "shiki": "^4.6.1",
+    "tw-animate-css": "^1.5.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@tailwindcss/turbopack": "4.3.3",
+    "@tailwindcss/typography": "^0.5.20",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "drizzle-kit": "^0.31.11",
+    "tailwindcss": "4.3.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

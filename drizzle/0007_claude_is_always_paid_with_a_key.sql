@@ -1,0 +1,1 @@
+ALTER TABLE `messages` DROP COLUMN `billing_mode`;
