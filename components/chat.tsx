@@ -97,6 +97,7 @@ export function Chat(props: {
   const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const stickToBottom = useRef(true);
+  const scrolledTo = useRef(0); // the furthest down the chat has been while it followed the end
   const shown = useRef(messages);
   shown.current = messages;
   const gone = useRef(false); // this page has been left
@@ -193,7 +194,8 @@ export function Chat(props: {
     return () => { holding.delete(newIn); };
   }, [newIn, inUse]);
 
-  const toEnd = () => { const el = scroller.current; if (el && stickToBottom.current) el.scrollTop = el.scrollHeight; };
+  const leftBelow = () => { const el = scroller.current; return el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0; };
+  const toEnd = () => { const el = scroller.current; if (el && stickToBottom.current) { el.scrollTop = el.scrollHeight; scrolledTo.current = el.scrollTop; } };
   useEffect(toEnd, [messages, streaming, cards]);
   useEffect(() => { // a panel that gets smaller still shows the end, where an Approve button may be
     const watcher = new ResizeObserver(toEnd);
@@ -319,9 +321,20 @@ export function Chat(props: {
       <div
         ref={scroller}
         className="flex-1 overflow-y-auto"
+        onLoadCapture={toEnd} // a picture makes the chat longer when it arrives
         onScroll={(e) => {
-          const el = e.currentTarget;
-          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          const at = e.currentTarget.scrollTop, up = at < scrolledTo.current - 0.5;
+          if (up) stickToBottom.current = leftBelow() < 1; // the user scrolled up, or the chat got shorter
+          else if (leftBelow() < 80) stickToBottom.current = true;
+          // Anything else is no wish to leave the end: the browser reports toEnd's own scroll late, and moves the page itself when a picture arrives further up.
+          if (stickToBottom.current && (up || at > scrolledTo.current)) scrolledTo.current = at;
+        }}
+        onClick={(e) => { // what a click opens in a card stays in view while the answer goes on
+          const card = (e.target as Element).closest("summary, [aria-expanded]")?.closest("section");
+          if (!card) return;
+          const before = card.offsetHeight, following = stickToBottom.current;
+          stickToBottom.current = false;
+          requestAnimationFrame(() => { if (following ? card.offsetHeight <= before : leftBelow() < 1) { stickToBottom.current = true; toEnd(); } });
         }}
       >
         {empty ? (

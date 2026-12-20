@@ -118,7 +118,7 @@ export function HandoffCardView({ card, progress, onChange }: { card: HandoffCar
         <div className="mt-2">
           {full ? <Markdown>{result}</Markdown> : <p className="whitespace-pre-wrap break-words text-muted-foreground">{long ? `${result.slice(0, 320)}…` : result}</p>}
           {long && (
-            <button type="button" className="mt-1 underline underline-offset-2 hover:text-foreground" onClick={() => setFull(!full)}>
+            <button type="button" aria-expanded={full} className="mt-1 underline underline-offset-2 hover:text-foreground" onClick={() => setFull(!full)}>
               {full ? "Show less" : "View full result"}
             </button>
           )}

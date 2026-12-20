@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import Database from "better-sqlite3";
 import { PRETEND_OLLAMA_PORT } from "../../playwright.config";
-import { deleteAllChats, row, send, signal } from "./several-chats";
+import { handoffMarker } from "@/lib/handoff-marker";
+import { deleteAllChats, row, send, signal, smokeData } from "./several-chats";
 import { HOSTED, MODEL, pretendHuggingFace, pretendOllama } from "../pretend-server";
 
 // Only a stand-in ever answers here (tests/pretend-claude.mjs), so nothing costs money or uses your plans.
@@ -113,6 +114,80 @@ test("a picture from a website is never loaded by itself, the user's own attachm
   } finally {
     clear();
     db.close();
+  }
+});
+
+test("a picture that arrives late keeps the end of the chat in view, but never pulls the page away from what someone is reading", async ({ page }) => {
+  await page.goto("/");
+  deleteAllChats(); // also what a run that was cut off left behind
+  const id = "00000000-0000-4000-8000-000000000005", picture = join(smokeData, "late.png"), now = Date.now();
+  writeFileSync(picture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+  const db = new Database(join(smokeData, "fortlet.db"));
+  db.prepare("insert into conversations (id, title, model, created_at, updated_at) values (?, 'Poster', 'claude-haiku-5-5', ?, ?)").run(id, now, now);
+  db.prepare("insert into delegations (id, conversation_id, message_id, provider, mode, brief, status, created_at, started_at, finished_at) values ('00000000-card', ?, '00000000-d', 'chatgpt', 'image', ?, 'done', ?, ?, ?)").run(id, "A poster\n".repeat(40), now, now, now);
+  db.prepare("insert into artifacts (id, conversation_id, delegation_id, kind, path, mime, created_at) values ('00000000-late', ?, '00000000-card', 'image', ?, 'image/png', ?)").run(id, picture, now);
+  const add = db.prepare("insert into messages (id, conversation_id, role, content_md, created_at) values (?, ?, ?, ?, ?)");
+  add.run("00000000-c", id, "user", "A line\n".repeat(60), now);
+  add.run("00000000-d", id, "assistant", `${handoffMarker("00000000-card")}The end.`, now + 1);
+  db.close();
+
+  const chat = page.locator("[aria-live=polite]").locator(".."), image = page.getByRole("img", { name: "Image by ChatGPT" });
+  const belowTheWindow = () => chat.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
+  const aFewFrames = () => page.evaluate(async () => { for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame); });
+  const top = () => chat.evaluate((el) => el.scrollTop), pictureLoads = () => image.evaluate((el) => { el.dispatchEvent(new Event("load")); });
+  const toTheEnd = async () => { await page.mouse.wheel(0, 5000); await expect.poll(belowTheWindow).toBe(0); await aFewFrames(); };
+  let release = () => {};
+  await page.route("**/api/artifacts/00000000-late", async (route) => { await new Promise<void>((go) => (release = go)); await route.continue(); });
+  const open = async () => { await page.goto(`/c/${id}`, { waitUntil: "commit" }); await expect(page.getByText("The end.")).toBeVisible(); await expect.poll(belowTheWindow).toBe(0); await aFewFrames(); };
+  const arrive = async () => { release(); await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1); await aFewFrames(); };
+  try {
+    await open();
+    await arrive();
+    expect(await belowTheWindow()).toBe(0);
+
+    // The browser reports a scroll a moment late, and moves the page itself when a picture arrives further up. Neither is someone leaving the end.
+    await image.evaluate((el) => { el.style.height = "600px"; el.dispatchEvent(new Event("load")); el.style.height = "900px"; });
+    await aFewFrames();
+    await chat.evaluate((el) => { el.scrollTop += 100; });
+    await aFewFrames();
+    await pictureLoads();
+    expect(await belowTheWindow()).toBe(0);
+
+    await open();
+    await chat.hover();
+    await page.mouse.wheel(0, -30); // even a small scroll up counts
+    await expect.poll(belowTheWindow).toBe(30);
+    const place = await top();
+    await arrive();
+    expect(await top()).toBe(place);
+    await toTheEnd(); // further down than the chat was before the picture
+    await page.mouse.wheel(0, -30);
+    await expect.poll(belowTheWindow).toBe(30);
+    const placeAfterPicture = await top();
+    await image.evaluate((el) => { el.style.height = "600px"; });
+    await pictureLoads();
+    expect(await top()).toBe(placeAfterPicture);
+    await toTheEnd(); // and back at the end, it follows again
+    await image.evaluate((el) => { el.style.height = "900px"; });
+    await pictureLoads();
+    expect(await belowTheWindow()).toBe(0);
+
+    await image.evaluate((el) => { el.style.height = ""; });
+    await aFewFrames();
+    const opened = await top();
+    await page.getByText("What Claude asked for").click(); // it opens downwards, and stays where it is
+    await aFewFrames();
+    expect(await belowTheWindow()).toBeGreaterThan(80);
+    await pictureLoads();
+    expect(await top()).toBe(opened);
+    await page.getByText("What Claude asked for").click(); // closed again: back at the end
+    await aFewFrames();
+    await image.evaluate((el) => { el.style.height = "600px"; });
+    await pictureLoads();
+    expect(await belowTheWindow()).toBe(0);
+  } finally {
+    deleteAllChats();
+    rmSync(picture);
   }
 });
 
