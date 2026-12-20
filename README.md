@@ -2,9 +2,23 @@
 
 A chat app that runs on your Mac. You talk to Claude. When another AI is the better tool, Claude hands that piece of the job to ChatGPT (images), Gemini (web research) or Grok (what people say on X), shows you the handoff as a card, and writes the final answer. If you like, you can add one more teammate: an open AI model that you choose yourself.
 
+![Demo: someone asks which plants to sell at a market, what buyers on X complain about, and for a poster. Claude hands the three jobs to Gemini, Grok and ChatGPT at the same time, and then writes one answer.](pictures/fortlet-demo.gif)
+
+*The chats, answers, costs and the poster are made up. Real answers take longer than in the demo: research can take about five minutes. Searching X needs a Grok plan that includes it, or a paid xAI key.*
+
 Claude runs on **your own Anthropic API key**, so you pay Anthropic for what you use. The other teammates are optional. They run on the plans you already have, through each company's own command-line tool, which you sign in to yourself. Fortlet never reads your passwords or login files, and only answers to this Mac (`127.0.0.1`).
 
 Fortlet is an independent open source project. It is not affiliated with or endorsed by Anthropic, OpenAI, Google, xAI, Ollama or Hugging Face. It uses these tools if you install them: Codex, Antigravity, Grok Build and Ollama. Product names belong to their owners.
+
+## What it looks like
+
+Four pictures with the same kind of made-up chats. Click one to see it large.
+
+| Three jobs at once | Ask several AIs with `@all` |
+|:---|:---|
+| <img src="pictures/three-handoffs-at-once.png" width="400" alt="One question, and three cards below it: web research by Gemini, an X search by Grok, and a poster by ChatGPT."> | <img src="pictures/ask-several-ais.png" width="400" alt="Claude, ChatGPT, Gemini and Grok each answer the same question. Claude says what to do and where they disagreed."> |
+| **Several chats side by side** | **Open models, with a warning when one is too big** |
+| <img src="pictures/side-by-side.png" width="400" alt="Three chats next to each other: one is finished, one waits for an OK, and one is still being written."> | <img src="pictures/model-library.png" width="400" alt="The model library shows a big red warning that a model will not fit in this Mac's memory, with a button to download it anyway."> |
 
 ## What it costs
 
