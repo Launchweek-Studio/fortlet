@@ -28,9 +28,10 @@ Pictures with the same kind of made-up chats. Click one to see it large.
 
 - **Fortlet is free.** Claude is not: every message is paid from your Anthropic credit. Prices per model: https://platform.claude.com/docs/en/about-claude/pricing. Fable is the dearest of the four Claude models you can pick, about twice the price of Opus, and Haiku is the cheapest. Fortlet starts you on Opus.
 - **A new copy stops at $20 a month for Claude**, $5 for Grok's paid service and $5 for an open model on Hugging Face. You can change all three in Settings. From 80% of the Claude budget, new chats start on the cheaper Sonnet. At 100%, Claude stops answering until you raise it. ChatGPT and Gemini run on your own plans with them, so they can go on.
-- **Building an app costs much more than a question.** Claude takes many steps for one message then, and each step is paid. Fortlet checks the limit above between the steps, and stops the work when that one answer has used up what was left.
-- **Several answers at once can go far past the limit.** What an answer cost is only known when it is finished, so each one may use everything that was left when it started. With $20 left, three builds at the same time can cost $60 together. So let one build finish before you start the next.
-- **These limits are Fortlet's own count.** One answer by itself can also go a little over. An answer that is cut off because you close Fortlet is not counted, although Anthropic still charges for it. For a hard stop, also set a spend limit in your account at https://platform.claude.com.
+- **Building an app costs much more than a question.** Claude takes many steps for one message then, and each step is paid. Fortlet checks the limit above between the steps, and stops the work when it is used up.
+- **Several answers at once share what is left.** With $20 left, three builds at the same time stop when they have cost about $20 together. All three may then stop halfway, so let one build finish first when little is left. An answer that runs alone can use all of it.
+- **It can still go a little over.** Every answer finishes the step it is in, and may always use $1, so that the last cents of a month do not stop it halfway. With several answers at once, that adds up.
+- **These limits are Fortlet's own count.** An answer that is cut off because you close Fortlet is not counted, although Anthropic still charges for it. For a hard stop, also set a spend limit in your account at https://platform.claude.com.
 - A Claude plan (Pro, Max) cannot be used here: Anthropic does not allow that in other people's apps.
 
 ## What you need

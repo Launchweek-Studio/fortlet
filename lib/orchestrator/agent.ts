@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { basename } from "node:path";
 import { query, type HookCallback, type PermissionResult, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { claudeBudgetState, turnBlockedReason } from "@/lib/budget/caps";
+import { budgetUsedUp, claudeBudgetState, turnBlockedReason } from "@/lib/budget/caps";
 import { addCost, addMessage, attachDelegationsToMessage, closeAbandonedWork, CUT_OFF, getConversation, getHandoffCards, getMessages, listUnseen, setMessageModel, updateConversation, type HandoffCard } from "@/lib/db/queries";
 import type { Message, Project } from "@/lib/db/schema";
 import { claudeEnv } from "@/lib/claude-key";
@@ -43,6 +43,8 @@ const NOT_THE_KEY = "not_the_key";
 const NO_FENCE = "sandbox_required_unavailable"; // the SDK's name for it
 const SAFETY_STOP = "safety_stop"; // Claude's safety check stopped the answer, and no other model went on with it
 const STOP_GRACE_MS = 3000; // how long a stopped answer gets to report what it cost before it is cut off
+const LEAST_USD = 1; // what an answer may use even when less is left: the last cents of a month would otherwise stop every answer halfway
+const OUT_OF_BUDGET = "error_max_budget_usd"; // the SDK's name for it
 
 const FRIENDLY: Record<string, string> = {
   rate_limit: "Your Anthropic API key is being used too fast right now. Wait a minute, then try again.",
@@ -55,7 +57,7 @@ const FRIENDLY: Record<string, string> = {
   max_output_tokens: "The answer reached its maximum length and stops here. Ask Claude to carry on.",
   account_on_hold: "Your Anthropic account is on hold. Sign in at platform.claude.com to see why.",
   verification_required: "Anthropic wants you to verify your account. Sign in at platform.claude.com and follow the steps there.",
-  error_max_budget_usd: "Stopped here: this answer used up the rest of Claude's monthly budget. Raise it in Settings to carry on.",
+  [OUT_OF_BUDGET]: "Stopped here: this answer, with any others that were being written, used up the rest of Claude's monthly budget. Raise it in Settings to carry on.",
   error_during_execution: "Claude ran into a problem partway through. Try again.",
   [SAFETY_STOP]: "Claude's safety check stopped this answer. Sending the same message again will most likely end the same way.",
   [CHAT_GONE]: "Claude no longer has its record of this chat. Try again, or start a new chat.",
@@ -86,6 +88,10 @@ const alwaysAskExcept = (open: string[]): HookCallback => async (e) =>
 export const alwaysAsk = alwaysAskExcept(OPEN_TOOLS);
 export const alwaysAskInProject = alwaysAskExcept(["WebSearch"]);
 
+// What Claude's program has counted for a chat up to now, earlier answers included.
+// shortcut: the SDK calls this request experimental. The version is pinned, and tests/fence.test.ts asks the real program, so an update that drops it is noticed there.
+export const costSoFar = async (claude: Query) => (await claude.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })).session.total_cost_usd;
+
 // Words of an answer as they arrive. `id`: the SDK's message they belong to, known a moment later. Words that are taken back become empty.
 interface Piece { text: string; id?: string }
 
@@ -99,6 +105,7 @@ async function askClaude(o: {
   building?: { project: Project; gate: ProjectGate }; // only for a chat in a project: without it Claude has no file tools at all
   onSession?: (id: string) => void;
   onSafetyStop?: (model?: string) => void; // words were taken back, or this other model goes on, or both
+  outOfMoney?: (total: number) => boolean; // asked after each step, with what the chat has cost so far
 }) {
   let sessionId: string | undefined, code = "", sdkWords = "";
   let costUsd: number | null = null, tokensIn: number | null = null, tokensOut: number | null = null;
@@ -123,7 +130,17 @@ async function askClaude(o: {
     grace = setTimeout(() => cutOff.abort(), STOP_GRACE_MS);
     claude?.interrupt().catch(() => cutOff.abort());
   };
-  const { budget, spent } = claudeBudgetState();
+  // Runs when a step and its tools are done, before the next step is paid.
+  const betweenSteps: HookCallback = async () => {
+    try {
+      if (!claude || !o.outOfMoney?.(await costSoFar(claude))) return {};
+    } catch (e) { // this answer still has the limit it started with
+      console.warn(`Fortlet could not see what an answer has cost so far: ${e instanceof Error ? e.message : String(e)}`);
+      return {};
+    }
+    code ||= OUT_OF_BUDGET;
+    return { continue: false };
+  };
   if (o.abort.signal.aborted) cutOff.abort();
   else o.abort.signal.addEventListener("abort", stop, { once: true });
   try {
@@ -142,9 +159,9 @@ async function askClaude(o: {
         settings: { ...own?.settings, disableClaudeAiConnectors: true }, // none of the services connected to a Claude account
         tools: o.chat ? [...OPEN_TOOLS, ...(own?.tools ?? [])] : [], // no Bash and no file tools, except in a project
         mcpServers: o.team ? { [TEAM_SERVER]: o.team } : undefined,
-        maxBudgetUsd: Math.max(1, budget - spent), // checked between steps, so the last step can still pass it. Never under a dollar: that could stop every answer halfway.
+        maxBudgetUsd: Math.max(LEAST_USD, budgetLeft()), // checked between steps, so the last step can still pass it. betweenSteps also looks at what other answers use meanwhile
         permissionMode: "default",
-        hooks: { PreToolUse: [{ hooks: [own ? alwaysAskInProject : alwaysAsk], onFailure: "block" }] },
+        hooks: { PreToolUse: [{ hooks: [own ? alwaysAskInProject : alwaysAsk], onFailure: "block" }], PostToolBatch: [{ hooks: [betweenSteps] }] },
         canUseTool: (name, input, ctx) => decideTool(name, input, ctx, { handoff: o.team && o.gate, project: o.building?.gate }),
         includePartialMessages: true,
         resume: o.resume ?? undefined,
@@ -204,6 +221,7 @@ interface Turn {
   model: string; // who is writing it: another Claude model than was picked when the safety check stopped that one
   status: string; text: string; notices: string[]; abort: AbortController; handoffIds: string[];
   asking: Set<string>; // cards that wait for the user's OK
+  cost: () => number; // of Claude's part so far, which is saved with the answer only at the end
 }
 interface Problem { message: string; carryOn?: boolean }
 const g = globalThis as { __fortletTurns?: Map<string, Turn>; __fortletErrors?: Map<string, Problem>; __fortletWatchers?: Set<(m: LiveMessage) => void> };
@@ -254,8 +272,14 @@ export function markSeen(conversationId: string) {
   announceMark(conversationId);
 }
 
-// What Claude's answers being written right now cost is only known at the end, so the budget sets something aside for each.
-export const newAnswerProblem = () => turnBlockedReason([...turns.values()].filter((t) => whoIs(t.model) === "claude").length);
+// The answers that Claude is writing right now all draw on what is left of the monthly budget.
+const costsNow = () => [...turns.values()].filter((t) => whoIs(t.model) === "claude").map((t) => t.cost());
+const beingSpent = () => costsNow().reduce((a, b) => a + b, 0);
+function budgetLeft() {
+  const { budget, spent } = claudeBudgetState(beingSpent());
+  return budget - spent;
+}
+export const newAnswerProblem = () => turnBlockedReason(costsNow());
 
 // `model`: who answers this one message. `carryOn`: another AI answers a message that is already in the chat, after Claude could not finish.
 export function startTurn(conversationId: string, userText: string, uploads: Upload[] = [], questionId: string = crypto.randomUUID(), o: { model?: string; carryOn?: boolean } = {}) {
@@ -269,7 +293,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   closeAbandonedWork(conversationId); // the app was closed mid-answer and this page was never reloaded: keep that answer first
   const saved = getMessages(conversationId), at = o.carryOn ? saved.findIndex((m) => m.id === questionId) : saved.length;
   const earlier = saved.slice(0, at), begun = saved.slice(at + 1); // begun: what Claude wrote before it had to stop
-  const turn: Turn = { question: questionId, model, status: "", text: "", notices: [], abort: new AbortController(), handoffIds: [], asking: new Set() };
+  const turn: Turn = { question: questionId, model, status: "", text: "", notices: [], abort: new AbortController(), handoffIds: [], asking: new Set(), cost: () => answerCost + councilCost };
   const emit = (event: TurnEvent) => {
     if (event.type === "status") turn.status = event.text;
     else if (event.type === "text") turn.status = "";
@@ -307,7 +331,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   const handoffStop = new AbortController();
   turn.abort.signal.addEventListener("abort", () => handoffStop.abort(), { once: true });
   const pending = new Set<Promise<unknown>>();
-  let councilCost = 0;
+  let answerCost = 0, councilCost = 0;
   // The answer is saved while it is being written, so closing the app keeps what was there.
   let draft = "";
   const saveDraft = () => { if (turn.text !== draft) updateConversation(conversationId, { draftMd: (draft = turn.text) }); };
@@ -350,6 +374,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   const teamTools = claudeAlone ? undefined : createTeamTools(forTools);
   let sessionId = conversation.sdkSessionId;
   let carried = conversation.sessionCostUsd ?? 0; // a continued chat reports its cost so far, earlier answers included
+  const newPart = (total: number) => total - (total >= carried ? carried : 0);
   const attempt = async () => {
     if (!claude) return askOther({ model, conversationId, questionId, earlier, begun, text: userText, uploads, signal: turn.abort.signal, onText: (text) => write({ text }), onStatus: status, onReset: () => { turn.text = ""; emit({ type: "reset" }); } });
     const r = await askClaude({
@@ -359,6 +384,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       onSession: (id) => { reached = true; updateConversation(conversationId, { sdkSessionId: (sessionId = id), sessionCostUsd: carried }); },
       gate: (toolName, input, ctx) => approveHandoff(forTools, toolName, input, ctx),
       onText: write, onStatus: status,
+      outOfMoney: (total) => (answerCost = newPart(total)) >= LEAST_USD && budgetLeft() <= 0,
       onSafetyStop: (other) => {
         turn.model = other ?? turn.model;
         turn.text = pieces.map((p) => p.text).join("");
@@ -367,9 +393,9 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       },
     });
     if (!r.costUsd) return r; // nothing reported, or a crash that reports zero: the running total stands
-    const total = r.costUsd, before = total >= carried ? carried : 0;
-    carried = total;
-    return { ...r, costUsd: total - before };
+    answerCost = newPart(r.costUsd);
+    carried = r.costUsd;
+    return { ...r, costUsd: answerCost };
   };
 
   if (o.carryOn) setMessageModel(questionId, model);
@@ -388,8 +414,8 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
     try {
       // In a project: first wait in line and save a copy. When that fails, Claude does not start.
       copies = building && await beginBuilding(building, { conversationId, messageId: questionId, signal: turn.abort.signal });
-      // While it waited, the answers before it may have used up the budget. An empty reason: the user pressed Stop.
-      const reason = copies && ("error" in copies ? copies.error : turnBlockedReason());
+      // While it waited, other answers may have used up the budget. An empty reason: the user pressed Stop.
+      const reason = copies && ("error" in copies ? copies.error : budgetUsedUp(beingSpent()));
       let r: Awaited<ReturnType<typeof attempt>> = reason != null
         ? { text: "", sessionId: undefined, code: "", error: reason, costUsd: null, tokensIn: null, tokensOut: null }
         : await attempt();
@@ -426,7 +452,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       // After the answer: if saving that fails, the draft is still there.
       updateConversation(conversationId, { sdkSessionId: sessionId, sessionCostUsd: carried, draftMd: null, unseen: problem ? "failed" : stopped ? null : "finished" });
       // The key has no credit left, or this month's budget is used up: ChatGPT can take over, on a plan of its own.
-      const out = r.code === "billing_error" || r.code === "error_max_budget_usd";
+      const out = r.code === "billing_error" || r.code === OUT_OF_BUDGET;
       if (problem) fail(problem, (out && !conversation.projectId && !!modelChoices().chatgpt) || undefined);
 
       release(); // the answer is saved: the next message may start while the title is still being written

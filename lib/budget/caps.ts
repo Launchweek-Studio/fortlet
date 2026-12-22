@@ -29,9 +29,9 @@ export function openCapProblem(expected = 0.1): string | null {
 }
 export const openCapAfterRaise = () => Math.ceil(Math.max(openCap(), openSpend()) + 5);
 
-// Where Claude's monthly budget stands.
-export function claudeBudgetState() {
-  const spent = claudeSpend(), budget = claudeBudget();
+// Where Claude's monthly budget stands. `beingWritten`: what the answers that are not finished yet have cost so far.
+export function claudeBudgetState(beingWritten = 0) {
+  const spent = claudeSpend() + beingWritten, budget = claudeBudget();
   const used = budget > 0 ? spent / budget : 1;
   const level = used >= 1 ? "out" as const : used >= 0.8 ? "low" as const : "ok" as const;
   return { spent, budget, level };
@@ -44,20 +44,27 @@ export function effectiveDefaultModel(): ModelId {
 }
 
 // Set aside for each answer while it is being written: the dearest one of this billing cycle, and never less than a dollar.
-// What an answer really costs is only known at the end, so one that breaks the record can still pass the budget.
+// So a new answer does not start on money that the others most likely still need.
 export const expectedAnswerUsd = () => Math.max(1, dearestAnswerSince(cycleStart()));
 
-// Why a new message may not be sent right now, or null. `others`: how many answers are being written at this moment.
-export function turnBlockedReason(others = 0): string | null {
-  const noKey = claudeKeyProblem();
-  if (noKey) return noKey;
-  const s = claudeBudgetState();
-  if (s.level !== "out" && others && s.spent + others * expectedAnswerUsd() >= s.budget) {
-    return `The ${others === 1 ? "answer" : `${others} answers`} being written in your other chats could use up the rest of Claude's monthly budget ($${s.spent.toFixed(2)} of $${s.budget.toFixed(2)} spent). Wait until one is finished, or raise the budget in Settings.`;
-  }
+const sum = (costs: number[]) => costs.reduce((a, b) => a + b, 0);
+
+export function budgetUsedUp(beingWritten = 0): string | null {
+  const s = claudeBudgetState(beingWritten);
   return s.level === "out"
     ? `Claude's budget for this billing cycle is used up ($${s.spent.toFixed(2)} of $${s.budget.toFixed(2)}). Raise it in Settings. In a chat outside a project, ChatGPT or Gemini can still answer if you have them: pick one at the top.`
     : null;
+}
+
+// Why a new message may not be sent right now, or null. `costs`: what each answer that is being written at this moment has cost so far.
+export function turnBlockedReason(costs: number[] = []): string | null {
+  const noKey = claudeKeyProblem();
+  if (noKey) return noKey;
+  const s = claudeBudgetState(sum(costs)), others = costs.length, expected = expectedAnswerUsd();
+  if (s.level !== "out" && others && s.spent + sum(costs.map((cost) => Math.max(0, expected - cost))) >= s.budget) {
+    return `The ${others === 1 ? "answer" : `${others} answers`} being written in your other chats could use up the rest of Claude's monthly budget ($${s.spent.toFixed(2)} of $${s.budget.toFixed(2)} spent). Wait until one is finished, or raise the budget in Settings.`;
+  }
+  return budgetUsedUp(sum(costs));
 }
 
 export interface Banner { tone: "info" | "warn" | "stop"; text: string }

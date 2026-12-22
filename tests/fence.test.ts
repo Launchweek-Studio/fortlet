@@ -9,12 +9,13 @@ import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { Project } from "@/lib/db/schema";
+import { costSoFar } from "@/lib/orchestrator/agent";
 import { projectOptions } from "@/lib/orchestrator/project";
 import { createProject, tempFolder } from "@/lib/projects";
 
 let p: Project, front: Server, service: Server, outside: string, inHome: string, port: number;
-const results: string[] = [], asked: string[] = [];
-let ended: { subtype: string; startup_failure_reason?: string } | undefined, tools: string[] = [], prompt = "";
+const results: string[] = [], asked: string[] = [], costs: number[] = [];
+let calls = 0, ended: { subtype: string; startup_failure_reason?: string; total_cost_usd: number } | undefined, tools: string[] = [], prompt = "";
 const inProject = (name: string) => join(p.folder, name);
 type Step = [name: string, input: Record<string, unknown>];
 const steps: Step[] = [];
@@ -68,6 +69,7 @@ beforeAll(async () => {
     writeInside: step("Write", { file_path: inProject("new/page.html"), content: "made by Write" }),
     neverEnds: step("Bash", { command: `node -e 'setInterval(() => require("fs").appendFileSync("still-going.txt", "."), 100)'`, timeout: 2000 }),
   };
+  run("echo the end"); // Claude is stopped after this one, so its result never comes back
 
   let at = 0;
   service = createServer((q, s) => {
@@ -77,6 +79,7 @@ beforeAll(async () => {
       const sent = JSON.parse(body) as { model: string; system: unknown; messages: { content: string | { type: string; tool_use_id: string; content: unknown }[] }[] };
       prompt ||= JSON.stringify([sent.system, sent.messages]);
       for (const m of sent.messages) if (Array.isArray(m.content)) for (const c of m.content) if (c.type === "tool_result") results[Number(c.tool_use_id.slice(6))] = typeof c.content === "string" ? c.content : JSON.stringify(c.content);
+      calls++;
       const next = steps[at], id = `toolu_${at++}`;
       s.writeHead(200, { "content-type": "text/event-stream" });
       const event = (e: { type: string } & Record<string, unknown>) => s.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
@@ -96,13 +99,15 @@ beforeAll(async () => {
   const answered = new Promise<void>((r) => (over = r));
   async function* message() { yield { type: "user" as const, message: { role: "user" as const, content: "go" }, parent_tool_use_id: null }; await answered; }
   const { PATH, HOME, USER, TMPDIR } = process.env;
-  for await (const m of query({ prompt: message(), options: {
+  const claude = query({ prompt: message(), options: {
     ...fence, tools: offered, model: "claude-haiku-5-5", settingSources: [], skills: [], persistSession: false, permissionMode: "default",
     env: { PATH, HOME, USER, TMPDIR, SHELL: "/bin/zsh", ...env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${(service.address() as AddressInfo).port}`, ANTHROPIC_API_KEY: "sk-ant-pretend", CLAUDE_CONFIG_DIR: join(outside, "claude"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
-    hooks: { PreToolUse: [{ hooks: [async () => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } })], onFailure: "block" }] },
+    hooks: { PreToolUse: [{ hooks: [async () => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } })], onFailure: "block" }],
+      PostToolBatch: [{ hooks: [async () => ({ continue: costs.push(await costSoFar(claude)) < steps.length })] }] }, // the monthly limit is used up after the last step
     // Fortlet's own check says yes to everything here, so what fails is stopped by the fence alone.
     canUseTool: async (name, input) => { asked.push(name); return name === "SandboxNetworkAccess" ? { behavior: "deny", message: "no" } : { behavior: "allow", updatedInput: input }; },
-  } })) {
+  } });
+  for await (const m of claude) {
     if (m.type === "system" && m.subtype === "init") tools = m.tools;
     if (m.type === "result") { ended = m; over(); }
   }
@@ -128,6 +133,13 @@ test("a command that never ends is ended at its time limit, so the answer can en
   const size = () => statSync(inProject("still-going.txt")).size, then = size();
   await new Promise((r) => setTimeout(r, 500));
   expect(size()).toBe(then);
+});
+
+test("what an answer has cost so far is known after each step, and nothing more is paid once Fortlet says stop", () => {
+  expect(costs).toHaveLength(steps.length);
+  for (const [i, cost] of costs.entries()) expect(cost).toBeGreaterThan(costs[i - 1] ?? 0);
+  expect(ended!.total_cost_usd).toBe(costs.at(-1));
+  expect(calls).toBe(steps.length);
 });
 
 test("reads nothing outside the project", () => {

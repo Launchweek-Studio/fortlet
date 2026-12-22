@@ -3,21 +3,23 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-type Options = { canUseTool: (name: string, input: object, o: { signal: AbortSignal; toolUseID: string }) => Promise<unknown>; model: string; resume?: string; mcpServers?: Record<string, { instance: unknown }>; env: Record<string, string>; maxBudgetUsd?: number; settings: object; settingSources: string[]; abortController: AbortController };
-type Pretend = { options: Options; asked: string; stopped: Promise<void> };
+type Options = { canUseTool: (name: string, input: object, o: { signal: AbortSignal; toolUseID: string }) => Promise<unknown>; model: string; resume?: string; mcpServers?: Record<string, { instance: unknown }>; env: Record<string, string>; maxBudgetUsd?: number; hooks: { PostToolBatch: { hooks: (() => Promise<{ continue?: boolean }>)[] }[] }; settings: object; settingSources: string[]; abortController: AbortController };
+// step: Claude and its tools did something, and the chat has now cost this much. Says whether Claude may go on.
+type Pretend = { options: Options; asked: string; stopped: Promise<void>; step: (total: number) => Promise<boolean> };
 const claude = vi.hoisted(() => ({ answer: null as null | ((p: Pretend) => AsyncGenerator<unknown>), asked: [] as string[], started: 0 }));
 vi.mock("@anthropic-ai/claude-agent-sdk", async (real) => ({
   ...(await real<object>()),
   query: ({ prompt, options }: { prompt: string | AsyncIterable<{ message: { content: string } }>; options: Options }) => {
     claude.started++;
-    let stop = () => {};
+    let stop = () => {}, total_cost_usd = 0;
     const stopped = new Promise<void>((r) => (stop = r));
+    const step = async (total: number) => { total_cost_usd = total; return (await options.hooks.PostToolBatch[0].hooks[0]()).continue !== false; };
     const run = (async function* () {
       const asked = typeof prompt === "string" ? prompt : (await prompt[Symbol.asyncIterator]().next()).value.message.content;
       claude.asked.push(asked);
-      yield* claude.answer!({ options, asked, stopped });
+      yield* claude.answer!({ options, asked, stopped, step });
     })();
-    return Object.assign(run, { interrupt: async () => stop() });
+    return Object.assign(run, { interrupt: async () => stop(), usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({ session: { total_cost_usd } }) });
   },
 }));
 // A mistake in config/providers.yaml, without touching the real file.
@@ -38,7 +40,7 @@ import { claudeSpend, expectedAnswerUsd } from "@/lib/budget/caps";
 import { claudeEnv } from "@/lib/claude-key";
 import { handoffMarker } from "@/lib/handoff-marker";
 import { applyLive, NOTHING_YET, type LiveState } from "@/lib/live";
-import { announceMark, isActive, markSeen, startTurn, stopTurn, watch, type TurnEvent } from "@/lib/orchestrator/agent";
+import { announceMark, isActive, markSeen, newAnswerProblem, startTurn, stopTurn, watch, type TurnEvent } from "@/lib/orchestrator/agent";
 import { buildSystemPrompt } from "@/lib/orchestrator/prompt";
 import { savedChat } from "@/lib/orchestrator/saved-chat";
 import { answerApproval } from "@/lib/orchestrator/tools";
@@ -647,6 +649,59 @@ describe("several chats at once", () => {
     setSetting("claude_monthly_budget_usd", String(spent + 0.2));
     await send(id);
     expect(limits).toEqual([expect.closeTo(7), 1]);
+    setSetting("claude_monthly_budget_usd", "1000");
+  });
+
+  test("answers that are written at the same time share what is left, and one alone may use all of it", async () => {
+    const unit = expectedAnswerUsd(), alone = chat(), ids = [chat(), chat({ title: "Named", sdkSessionId: "s1", sessionCostUsd: 50 * unit }), chat()];
+    // Each step costs two units, and Claude never stops by itself. The second chat goes on from an earlier answer, which does not count again.
+    const builds = (most: number) => async function* ({ options, step }: Pretend) {
+      const before = options.resume ? 50 * unit : 0;
+      let total = before;
+      yield init(); yield says("Building");
+      do { await new Promise((r) => setTimeout(r, 5)); total += 2 * unit; } while (total - before < most * unit && await step(total));
+      yield result(total);
+    };
+    const cost = (id: string) => last(id).costUsd! / unit, start = claudeSpend();
+
+    claude.answer = builds(100);
+    setSetting("claude_monthly_budget_usd", String(start + 21 * unit));
+    const all = await Promise.all(ids.map((id) => send(id)));
+    expect(all.map(errorsIn)).toEqual(ids.map(() => [expect.stringContaining("used up the rest of Claude's monthly budget")]));
+    const costs = ids.map(cost), together = costs.reduce((a, b) => a + b);
+    expect(together).toBeGreaterThanOrEqual(21);
+    expect(together).toBeLessThanOrEqual(21 + 3 * 2); // each finishes the step it is in
+    for (const c of costs) expect(c).toBeGreaterThanOrEqual(6); // nobody took it all
+
+    claude.answer = builds(20);
+    setSetting("claude_monthly_budget_usd", String(claudeSpend() + 21 * unit));
+    expect(errorsIn(await send(alone))).toEqual([]);
+    expect(cost(alone)).toBeCloseTo(20);
+    setSetting("claude_monthly_budget_usd", "1000");
+    for (const id of [alone, ...ids]) deleteConversation(id); // so dear that the tests after this one would notice
+  });
+
+  test("a new message counts what the others have cost so far, and an answer may always use a dollar", async () => {
+    const go = wait(), [building, other] = [chat(), chat()], unit = expectedAnswerUsd(), went: boolean[] = [];
+    let used = () => {};
+    const halfway = new Promise<void>((r) => (used = r));
+    const pretend = claude.answer!;
+    claude.answer = async function* (p) { went.push(await p.step(8 * unit)); used(); yield* pretend(p); };
+    setSetting("claude_monthly_budget_usd", String(claudeSpend() + 8.5 * unit));
+    startTurn(building, "q");
+    expect(newAnswerProblem()).toBeNull();
+    await halfway;
+    expect(newAnswerProblem()).toBeNull(); // half a unit is left, and this answer already cost more than what is set aside for it
+    setSetting("claude_monthly_budget_usd", String(claudeSpend() + 8 * unit));
+    expect(newAnswerProblem()).toContain("is used up");
+    expect(() => startTurn(other, "q")).toThrow("is used up");
+    go();
+    await until(() => !isActive(building));
+
+    claude.answer = async function* ({ step }) { yield init(); for (const total of [0.5, 0.9, 1]) went.push(await step(total)); yield result(1); };
+    setSetting("claude_monthly_budget_usd", String(claudeSpend() + 0.2));
+    await send(other);
+    expect(went).toEqual([true, true, true, false]);
     setSetting("claude_monthly_budget_usd", "1000");
   });
 

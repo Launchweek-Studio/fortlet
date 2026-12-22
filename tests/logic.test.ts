@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { claudeBudgetState, effectiveDefaultModel, grokCapAfterRaise, grokCapProblem, turnBlockedReason } from "@/lib/budget/caps";
+import { budgetUsedUp, claudeBudgetState, effectiveDefaultModel, grokCapAfterRaise, grokCapProblem, turnBlockedReason } from "@/lib/budget/caps";
 import { addDelegation, addMessage, chatSpend, createConversation, setSetting, updateDelegation } from "@/lib/db/queries";
 import type { Artifact, Delegation } from "@/lib/db/schema";
 import { buildNote, exportToObsidian, withoutRemotePictures } from "@/lib/export/obsidian";
@@ -162,6 +162,7 @@ describe("budgets and caps", () => {
     expect(effectiveDefaultModel()).toBe("claude-sonnet-5-6");
     setSetting("default_model", "");
     expect(turnBlockedReason()).toBeNull();
+    expect([budgetUsedUp(19), budgetUsedUp(20)]).toEqual([null, expect.stringContaining("$100.00 of $100.00")]); // with what other answers cost so far
     spend(20);
     expect(claudeBudgetState().level).toBe("out");
     expect(turnBlockedReason()).toContain("$100.00 of $100.00");
