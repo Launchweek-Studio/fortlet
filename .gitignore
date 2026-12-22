@@ -10,3 +10,5 @@ next-env.d.ts
 .DS_Store
 test-results/
 playwright-report/
+.claude/
+tests/fake-clis/*-args

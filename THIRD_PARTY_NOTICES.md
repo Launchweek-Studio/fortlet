@@ -31,7 +31,7 @@ dotenv 17.4.2, esprima 4.0.1, json-schema-typed 7.0.3 and 8.0.2, stringify-objec
 
 ## Anthropic's own terms
 
-@anthropic-ai/claude-agent-sdk 0.3.351, @anthropic-ai/claude-agent-sdk-darwin-arm64 0.3.351
+@anthropic-ai/claude-agent-sdk 0.3.354, @anthropic-ai/claude-agent-sdk-darwin-arm64 0.3.354
 
 ## (MIT OR CC0-1.0)
 

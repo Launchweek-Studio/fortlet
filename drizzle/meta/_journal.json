@@ -57,6 +57,13 @@
       "when": 1797728119748,
       "tag": "0007_claude_is_always_paid_with_a_key",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797933810852,
+      "tag": "0008_projects_undo_and_who_answered",
+      "breakpoints": true
     }
   ]
 }

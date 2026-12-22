@@ -7,11 +7,23 @@ providers:
     enabled: true
     adapter: codex_cli
     cost: plan_quota
+    # What @chatgpt:name can pick: your short name on the left, the tool's own name on the right. `codex` then /model lists them.
+    models:
+      astra: gpt-6.3-astra
+      sol: gpt-6.2-sol
+      terra: gpt-6.1-terra
+      luna: gpt-6-luna
     strengths: [image generation, image editing, second opinion on code]
   gemini:
     enabled: true
     adapter: antigravity_cli
     cost: plan_quota
+    # What @gemini:name can pick. `agy models` lists them.
+    models:
+      neon: gemini-4-neon-high
+      carbon: gemini-4-carbon-high
+      helium: gemini-helium-high
+      hydrogen: gemini-4-hydrogen-high
     strengths: [google-grounded web research, many-source comparison, very long documents, backup image generation]
   grok:
     enabled: true

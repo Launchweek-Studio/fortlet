@@ -39,6 +39,20 @@ test("the app opens, and its pages, the @ menu and the keyboard shortcuts work",
   await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
 });
 
+test("the @ menu offers single models, and a name that is not on the list is not sent", async ({ page }) => {
+  await page.goto("/");
+  const message = page.getByRole("textbox", { name: "Message" });
+  await message.pressSequentially("@ne");
+  await expect(page.getByRole("option", { name: /@gemini:neon/ })).toBeVisible();
+  await message.press("Tab");
+  await expect(message).toHaveValue("@gemini:neon ");
+
+  await message.fill("@gemini:nope hello");
+  await message.press("Enter");
+  await expect(page.getByText("There is no model called @gemini:nope")).toBeVisible();
+  await expect(message).toHaveValue("@gemini:nope hello");
+});
+
 test("deleting a chat that spent money says how much first, and Keep keeps it, Delete anyway deletes it", async ({ page }) => {
   await page.goto("/"); // the app makes its database on first use
   const db = new Database(join(process.cwd(), "data", "smoke-test", "fortlet.db"));
@@ -67,7 +81,7 @@ test("deleting a chat that spent money says how much first, and Keep keeps it, D
     await expect(page.getByRole("link", { name: "Paid chat" })).toHaveCount(0);
 
     await askToDelete("Free chat");
-    await expect(page.getByText("Delete for good?")).toBeVisible();
+    await expect(page.getByText("Delete this chat?")).toBeVisible();
     await expect(page.getByText("on API credits")).toHaveCount(0);
   } finally {
     clear();
@@ -78,7 +92,7 @@ test("deleting a chat that spent money says how much first, and Keep keeps it, D
 test("a picture from a website is never loaded by itself, the user's own attachments are, and the notices follow the truth", async ({ page }) => {
   const outside: string[] = [];
   page.on("request", (r) => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:)/.test(r.url())) outside.push(r.url()); });
-  await page.goto("/");
+  expect((await page.goto("/"))!.headers()["content-security-policy"]).toContain("frame-ancestors 'none'"); // and no website can show Fortlet inside itself
   const data = join(process.cwd(), "data", "smoke-test"), id = "00000000-0000-4000-8000-000000000003";
   mkdirSync(join(data, "uploads"), { recursive: true });
   const picture = join(data, "uploads", "dot.png");
@@ -502,4 +516,28 @@ test("a typing mistake in the teammate list is refused, and what was typed stays
   await page.getByRole("button", { name: "Check and save" }).click();
   await expect(page.getByText(/^Not saved\./)).toBeVisible();
   await expect(list).toHaveValue(typed);
+});
+
+test("an answer shows up in the usage history under its model, and the period can be changed", async ({ page }) => {
+  try {
+    await page.goto("/settings");
+    const id = await send(page, "hello");
+    await expect(row(page, id)).toContainText("New answer");
+    await page.goto("/usage");
+    await expect(page.getByRole("img", { name: /^Claude's answers by model: Haiku 5\.5 1\./ })).toBeVisible();
+    await expect(page.getByRole("row").filter({ has: page.locator(`a[href="/c/${id}"]`) })).toBeVisible();
+    await page.getByRole("link", { name: "7 days" }).click();
+    await expect(page.getByRole("link", { name: "7 days" })).toHaveAttribute("aria-current", "true");
+    await expect(page.getByRole("link", { name: "Earlier" })).toHaveCount(0); // nothing older to see
+    await page.goto("/usage?days=7&back=1");
+    await expect(page.getByText("Nothing in these 7 days.")).toHaveCount(2);
+    await page.getByRole("link", { name: "Later" }).click();
+    await expect(page.getByRole("img", { name: /^Who did the work/ })).toBeVisible();
+    for (const odd of ["?days=x&back=-4", "?days=7&days=30&back=1e99", "?back=abc"]) {
+      await page.goto(`/usage${odd}`);
+      await expect(page.getByRole("heading", { name: "Usage", level: 1 })).toBeVisible();
+    }
+  } finally {
+    deleteAllChats();
+  }
 });

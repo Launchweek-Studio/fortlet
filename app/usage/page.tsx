@@ -1,8 +1,9 @@
+import { UsageHistory, WORK } from "@/components/usage-history";
 import { claudeBudgetState, grokSpend, openSpend } from "@/lib/budget/caps";
 import { usageSince } from "@/lib/db/queries";
 import { cycleStart, grokCap, openCap, openPlace } from "@/lib/settings";
 
-const NAMES: Record<string, string> = { chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", open: "Open model", claude: "Claude (council seat)" };
+const NAMES: Record<string, string> = Object.fromEntries(WORK.map((w) => [w.key, w.label]));
 const money = (n: number) => `$${n.toFixed(2)}`;
 const duration = (seconds: number | null) => (seconds == null ? "n/a" : seconds < 60 ? `${Math.round(seconds)} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`);
 
@@ -35,11 +36,12 @@ function Meter({ label, spent, limit, note }: { label: string; spent: number; li
   );
 }
 
-export default function UsagePage() {
+export default async function UsagePage({ searchParams }: PageProps<"/usage">) {
+  const { days, back } = await searchParams;
   const since = cycleStart();
   const usage = usageSince(since);
   const claude = claudeBudgetState();
-  const handoffs = usage.handoffs.filter((h) => h.provider !== "council"); // "council" rows are only the approval step
+  const handoffs = usage.handoffs.filter((h) => !["council", "project", "question"].includes(h.provider)); // these rows are only an approval or a question
   const finished = handoffs.filter((h) => h.averageSeconds != null);
   const done = finished.reduce((n, h) => n + h.done, 0);
   const average = done ? finished.reduce((n, h) => n + h.averageSeconds! * h.done, 0) / done : null;
@@ -48,15 +50,19 @@ export default function UsagePage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex max-w-3xl flex-col gap-8 px-4 py-8 pl-14 md:pl-4">
-        <div>
-          <h1 className="text-2xl font-semibold">Usage</h1>
-          <p className="mt-1 text-sm text-muted-foreground">This billing cycle, since {started}. Change the start day in Settings.</p>
+        <h1 className="text-2xl font-semibold">Usage</h1>
+
+        <UsageHistory days={days === "7" ? 7 : 30} back={Math.min(1000, Math.max(0, Math.floor(Number(back)) || 0))} />
+
+        <div className="border-t pt-8">
+          <h2 className="text-xl font-semibold">This billing cycle</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Since {started}. Change the start day in Settings.</p>
         </div>
 
         <section aria-labelledby="claude-usage" className="flex flex-col gap-3">
           <h2 id="claude-usage" className="text-lg font-medium">Claude</h2>
           <Tile label="Answers" value={String(usage.answers)} note="Billed to your own Anthropic API key." />
-          <Meter label="Claude spend" spent={claude.spent} limit={claude.budget} note="At 80% new chats start on Sonnet 5.5. At 100% new messages are blocked until you raise the budget." />
+          <Meter label="Claude spend" spent={claude.spent} limit={claude.budget} note="At 80% new chats start on Sonnet. At 100% new messages to Claude are blocked until you raise the budget." />
         </section>
 
         <section aria-labelledby="handoff-usage" className="flex flex-col gap-3">

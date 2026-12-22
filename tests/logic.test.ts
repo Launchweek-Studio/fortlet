@@ -29,7 +29,9 @@ describe("running a CLI", () => {
     const files = ["app", "components", "lib", "scripts"].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f)).map((f) => join(dir, f)));
     expect(files.length).toBeGreaterThan(60);
     const places = /["'`/]\.(codex|gemini|antigravity|grok|claude|anthropic)\b|\bauth\.json|\.credentials|oauth_creds|find-generic-password/;
-    expect(files.filter((f) => places.test(readFileSync(f, "utf8")))).toEqual([]);
+    // In those same folders, and no login: Codex's settings, the pictures it made and how it makes them, Gemini's pictures, and Grok's program.
+    const known = ['homedir(), ".codex", "config.toml"', '"~/.codex/generated_images", "~/.codex/skills/.system"', 'homedir(), ".gemini", "antigravity-cli", "brain"', 'homedir(), ".grok", "bin", "grok"'];
+    expect(files.filter((f) => places.test(known.reduce<string>((text, k) => text.replace(k, ""), readFileSync(f, "utf8"))))).toEqual([]);
   });
 
   test("a missing tool and a hang are both reported, and a hang's whole process tree is stopped", async () => {
@@ -147,15 +149,18 @@ describe("budgets and caps", () => {
   });
 
   test("Sonnet by default from 80% of the budget, blocked at 100%", () => {
-    const conversationId = createConversation("claude-opus-5-5").id;
+    const conversationId = createConversation("claude-opus-5-6").id;
     const spend = (costUsd: number) => addMessage({ conversationId, role: "assistant", contentMd: "x", costUsd });
     setSetting("claude_monthly_budget_usd", "100");
     spend(79);
     expect(claudeBudgetState()).toMatchObject({ spent: 79, budget: 100, level: "ok" });
-    expect(effectiveDefaultModel()).toBe("claude-opus-5-5");
+    expect(effectiveDefaultModel()).toBe("claude-opus-5-6");
     spend(1);
     expect(claudeBudgetState().level).toBe("low");
-    expect(effectiveDefaultModel()).toBe("claude-sonnet-5-5");
+    expect(effectiveDefaultModel()).toBe("claude-sonnet-5-6");
+    setSetting("default_model", "claude-fable-5-2"); // dearer than Opus
+    expect(effectiveDefaultModel()).toBe("claude-sonnet-5-6");
+    setSetting("default_model", "");
     expect(turnBlockedReason()).toBeNull();
     spend(20);
     expect(claudeBudgetState().level).toBe("out");
@@ -172,7 +177,7 @@ describe("budgets and caps", () => {
   });
 
   test("what a chat spent is Claude plus paid Grok calls, and nothing from a Grok plan or other chats", () => {
-    const [mine, other] = [createConversation("claude-opus-5-5").id, createConversation("claude-opus-5-5").id];
+    const [mine, other] = [createConversation("claude-opus-5-6").id, createConversation("claude-opus-5-6").id];
     const grok = (conversationId: string, accessPath: string) => {
       const { id } = addDelegation({ id: crypto.randomUUID(), conversationId, provider: "grok", mode: "x_search", brief: "x" });
       updateDelegation(id, { accessPath, costUsd: 0.5 });

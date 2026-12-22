@@ -1,32 +1,37 @@
 "use client";
 
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowUp, BookDown, ChevronDown, FileText, Paperclip, Square, X } from "lucide-react";
 import { conversationSeen, loadConversation, saveToObsidian } from "@/app/actions";
 import { BANNER_TONE, useFreshOnReturn } from "@/components/notices";
-import { HandoffCardView } from "@/components/handoff-card";
+import { HandoffCardView, TEAM } from "@/components/handoff-card";
 import { listenLive, runningIn, useMarks } from "@/components/live";
 import { Markdown } from "@/components/markdown";
+import { StepsAfter, UndoButton } from "@/components/project-files";
+import { ProjectMenu, useProjectOf } from "@/components/projects";
 import { ProviderDots } from "@/components/provider-dots";
+import { QuestionCard } from "@/components/question-card";
 import { holding } from "@/components/side-by-side-state";
 import { SideBySideSwitch } from "@/components/side-by-side-switch";
 import { toast } from "@/components/toaster";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { newChatKey, unsentFiles, unsentText } from "@/components/unsent-text";
 import type { Banner } from "@/lib/budget/caps";
 import type { HandoffCard } from "@/lib/db/queries";
 import { splitAtHandoffs } from "@/lib/handoff-marker";
 import { isAnswering, type LiveMessage, type Running } from "@/lib/live";
-import { MENTIONS, mentionBeingTyped } from "@/lib/mentions";
-import { MODELS, type ModelId } from "@/lib/models";
+import { MENTIONS, mentionBeingTyped, type ModelLists } from "@/lib/mentions";
+import { MODELS } from "@/lib/models";
 import type { TurnEvent } from "@/lib/orchestrator/agent";
+import type { StepView } from "@/lib/undo";
+import { authorLabel, modelLabel, NAMES, needsOk, okQuestion, OTHERS, safetyLine, whoAnswers, whoIs, type Who } from "@/lib/who-answers";
 
 // previewUrl is set only for a picture that was just attached, until the page next loads it from the server.
 interface Attachment { id: string; name: string; mime: string; previewUrl?: string }
-export interface ChatMessage { id: string; role: "user" | "assistant"; contentMd: string; attachments?: Attachment[] }
+export interface ChatMessage { id: string; role: "user" | "assistant"; contentMd: string; model?: string | null /* who wrote it, or who it was sent to */; received?: string; attachments?: Attachment[] }
 type Cards = Record<string, HandoffCard>;
 const working = (c: HandoffCard) => c.status === "queued" || c.status === "running" || c.status === "needs_approval";
 
@@ -59,31 +64,39 @@ const UserMessage = memo(function UserMessage({ text, attachments }: { text: str
   );
 });
 
-// Claude's answer, with each handoff card at the spot where the handoff happened.
-function AssistantMessage({ text, cards, progress, onCard }: { text: string; cards: Cards; progress: Record<string, string>; onCard: (card: HandoffCard) => void }) {
+// An answer under the name of who wrote it, with each handoff card at the spot where the handoff happened.
+function AssistantMessage({ text, model, asked, lists, received, cards, progress, onCard }: { text: string; model?: string | null; asked?: string | null /* who the message went to */; lists: ModelLists; received?: string; cards: Cards; progress: Record<string, string>; onCard: (card: HandoffCard) => void }) {
+  const stopped = safetyLine(asked, model);
   return (
     <div className="flex flex-col gap-3">
+      <p className="flex items-center gap-2 text-sm font-medium"><span className={`size-2.5 shrink-0 rounded-full ${TEAM[whoIs(model)].dot}`} aria-hidden /> {authorLabel(model, lists)}</p>
       {splitAtHandoffs(text).map((part, i) => {
         if ("text" in part) return part.text.trim() ? <Markdown key={i}>{part.text}</Markdown> : null;
         const card = cards[part.cardId];
+        if (card?.provider === "question") return <QuestionCard key={part.cardId} card={card} onChange={onCard} />;
         return card ? <HandoffCardView key={part.cardId} card={card} progress={progress[part.cardId]} onChange={onCard} /> : null;
       })}
+      {stopped && <p className="text-xs text-muted-foreground">{stopped}</p>}
+      {received && <p className="text-xs text-muted-foreground">{received}</p>}
     </div>
   );
 }
 
 export function Chat(props: {
-  conversationId?: string; initialModel: ModelId; initialMessages: ChatMessage[]; initialCards?: HandoffCard[]; initialError?: string; banners: Banner[]; openModelOn: boolean;
+  conversationId?: string; initialModel: string; initialMessages: ChatMessage[]; initialCards?: HandoffCard[]; initialSteps?: StepView[]; initialError?: string; initialCarryOn?: boolean; banners: Banner[]; openModelOn: boolean; modelChoices: ModelLists;
   // Only as one of several chats on the side by side page. That page shows the status dots and the general notices once, for all of them.
   panel?: { id: string; active: boolean; start: ReactNode; end: ReactNode; onStarted: (conversationId: string) => void };
 }) {
-  const { conversationId, panel } = props;
+  const { conversationId, panel, modelChoices: lists } = props;
   const router = useRouter();
   const [messages, setMessages] = useState(props.initialMessages);
   const [cards, setCards] = useState<Cards>(() => Object.fromEntries((props.initialCards ?? []).map((c) => [c.id, c])));
+  const [steps, setSteps] = useState(props.initialSteps ?? []); // what each answer and undo changed in the project's files
+  const project = useProjectOf(conversationId);
   const [progress, setProgress] = useState<Record<string, string>>({}); // the latest live line of each running handoff
-  const [streaming, setStreaming] = useState<string | null>(null); // null = Claude is not answering
+  const [streaming, setStreaming] = useState<string | null>(null); // null = nobody is answering
   const [error, setError] = useState(props.initialError ?? "");
+  const [canCarryOn, setCanCarryOn] = useState(!!props.initialCarryOn); // Claude could not be paid for this answer, so ChatGPT can take over
   const [notices, setNotices] = useState<string[]>([]); // things that happened during this visit (Claude lost its record of the chat, a note was saved)
   const [status, setStatus] = useState("Thinking…");
   const [input, setInput] = useState("");
@@ -92,6 +105,10 @@ export function Chat(props: {
   const [menuIndex, setMenuIndex] = useState(0);
   const [menuClosedAt, setMenuClosedAt] = useState(-1); // Escape hides the @ menu for the mention being typed
   const [model, setModel] = useState(props.initialModel);
+  const [writer, setWriter] = useState(model); // who is writing the answer on screen: an @name can differ from the menu
+  // Before another company gets the text of this chat, the user says yes once. `then` is what they were doing when it came up.
+  const [asking, setAsking] = useState<{ who: Who; then: "send" | "carry on" | { pick: string } } | null>(null);
+  const agreed = useRef(new Set<Who>());
   const [lost, setLost] = useState(false); // the connection to Fortlet broke, and is being made again
   const scroller = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -122,33 +139,37 @@ export function Chat(props: {
     if (changes.current !== before) return reload(id);
     setMessages(saved.messages);
     setCards(Object.fromEntries(saved.cards.map((c) => [c.id, c])));
-    if (saved.error) setError(saved.error); // an error of this page itself, such as "Not sent", stays
+    setSteps(saved.steps);
+    if (saved.error) { setError(saved.error); setCanCarryOn(!!saved.carryOn); } // an error of this page itself, such as "Not sent", stays
   }
 
   function showRunning(r: Running) {
     setStreaming(r.text);
-    setStatus("Thinking…"); // until the next word: it may be busy with a search
+    setWriter(r.model);
+    setStatus(r.status || "Thinking…"); // until the next word: it may be busy with a search
     setNotices(r.notices);
     setCards((c) => ({ ...c, ...Object.fromEntries(r.cards.map((card) => [card.id, card])) }));
     if (!shown.current.some((m) => m.id === r.question)) void reload(r.conversationId); // sent from another window
+    setMessages((all) => (all.some((m) => m.id === r.question && m.model === "claude") ? all.map((m) => (m.id === r.question ? { ...m, model: r.model } : m)) : all)); // "@claude": now it is known which one
   }
 
   function handle(e: TurnEvent) {
     if (e.type === "start") { setError(""); showRunning(e.running); }
     else if (e.type === "handoff") putCard(e.card);
+    else if (e.type === "files") { if (e.step.kind !== "answer") stickToBottom.current = true; setSteps((s) => [...s.filter((x) => x.id !== e.step.id), e.step]); } // an undo adds its line at the end: show it
     else if (e.type === "progress") setProgress((p) => ({ ...p, [e.id]: e.line }));
     else if (e.type === "text") { setStreaming((s) => (s ?? "") + e.delta); setStatus(""); }
     else if (e.type === "notice") setNotices((n) => [...n, e.text]);
     else if (e.type === "status") setStatus(e.text);
-    else if (e.type === "done") { setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, e.message])); setStreaming(null); }
-    else if (e.type === "error") { setError(e.message); setStreaming(null); }
+    else if (e.type === "done") { setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, { ...e.message, received: e.received }])); setStreaming(null); }
+    else if (e.type === "error") { setError(e.message); setCanCarryOn(!!e.carryOn); setStreaming(null); }
   }
 
   // What happens in this chat arrives over the connection that all chats share.
   function hear(id: string, m: LiveMessage) {
     if (m.type === "lost") { wasLost.current = true; setLost(true); return; }
     if (m.type !== "snapshot" && m.conversationId !== id) return;
-    if (m.type !== "event" || ["start", "handoff", "done", "error"].includes(m.event.type)) changes.current++;
+    if (m.type !== "event" || ["start", "handoff", "files", "done", "error"].includes(m.event.type)) changes.current++;
     if (m.type === "event") return handle(m.event);
     if (m.type === "mark") {
       if (!isAnswering(m.mark) && !sending.current) setStreaming(null); // over, also when it was stopped before the first word
@@ -196,7 +217,7 @@ export function Chat(props: {
 
   const leftBelow = () => { const el = scroller.current; return el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0; };
   const toEnd = () => { const el = scroller.current; if (el && stickToBottom.current) { el.scrollTop = el.scrollHeight; scrolledTo.current = el.scrollTop; } };
-  useEffect(toEnd, [messages, streaming, cards]);
+  useEffect(toEnd, [messages, streaming, cards, steps]);
   useEffect(() => { // a panel that gets smaller still shows the end, where an Approve button may be
     const watcher = new ResizeObserver(toEnd);
     watcher.observe(scroller.current!);
@@ -208,22 +229,62 @@ export function Chat(props: {
     if (added.length) setFiles((f) => [...f, ...added]);
   };
 
+  const mustAsk = (who: Who) => !agreed.current.has(who) && needsOk(who, messages);
+  function pickModel(next: string) {
+    if (mustAsk(whoIs(next))) return setAsking({ who: whoIs(next), then: { pick: next } });
+    setAsking(null);
+    setModel(next);
+  }
+  function sayYes() {
+    if (!asking) return;
+    agreed.current.add(asking.who);
+    setAsking(null);
+    if (asking.then === "send") void send();
+    else if (asking.then === "carry on") void carryOn();
+    else setModel(asking.then.pick);
+  }
+
+  // ChatGPT answers the last message, which could not be paid for with the Anthropic key.
+  async function carryOn() {
+    if (streaming !== null) return;
+    if (mustAsk("chatgpt")) return setAsking({ who: "chatgpt", then: "carry on" });
+    setError("");
+    setModel("chatgpt");
+    setWriter("chatgpt");
+    setStreaming("");
+    setStatus("Thinking…");
+    sending.current = true;
+    const res = await fetch("/api/chat", { method: "POST", body: JSON.stringify({ conversationId, text: "", model: "chatgpt", carryOn: true, agreed: agreed.current.has("chatgpt") ? "chatgpt" : undefined }) }).catch(() => null);
+    sending.current = false;
+    if (res?.ok) return setCanCarryOn(false);
+    setStreaming(null);
+    setError((await res?.json().catch(() => null))?.error ?? "ChatGPT was not asked. Check that Fortlet is running, then try again.");
+  }
+
   async function send() {
     const text = input.trim();
     if ((!text && files.length === 0) || streaming !== null) return;
+    const answers = whoAnswers(text, model, lists);
+    if ("problem" in answers) return setError(answers.problem);
+    const who = whoIs(answers.model);
+    if (mustAsk(who)) return setAsking({ who, then: "send" });
     const form = new FormData();
     form.set("text", text);
     form.set("model", model);
+    if (agreed.current.has(who)) form.set("agreed", who);
     if (conversationId) form.set("conversationId", conversationId);
     for (const file of files) form.append("files", file);
     const attachments = files.map((f) => ({ id: "", name: f.name, mime: f.type, previewUrl: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined }));
     setInput("");
     setFiles([]);
     setError("");
+    setCanCarryOn(false);
+    setAsking(null);
     setNotices([]);
     const id = crypto.randomUUID();
     form.set("messageId", id);
-    setMessages((m) => [...m, { id, role: "user", contentMd: text, attachments }]);
+    setMessages((m) => [...m, { id, role: "user", contentMd: text, model: answers.model, attachments }]);
+    setWriter(answers.model);
     setStreaming("");
     setStatus("Thinking…");
     stickToBottom.current = true;
@@ -269,7 +330,17 @@ export function Chat(props: {
 
   // The @ menu: who can be mentioned, filtered by what has been typed after the @.
   const typing = mentionBeingTyped(input, cursor);
-  const options = typing && typing.start !== menuClosedAt ? MENTIONS.filter((m) => m.tag.startsWith(typing.typed) && (m.tag !== "open" || props.openModelOn)) : [];
+  // Models show once something is typed, after the teammates, found by "gemini:ne" or just "ne".
+  const alone = whoIs(model) !== "claude"; // ChatGPT or Gemini answers in this chat, and has no team
+  const others = project ? [] : OTHERS.filter((who) => lists[who]); // in a project only Claude answers
+  const people = alone
+    ? MENTIONS.filter((m) => m.tag === "claude" || (lists[m.tag] && m.tag !== whoIs(model))).map(({ tag }) => ({ tag, hint: "Answers this one message" }))
+    : MENTIONS.filter((m) => m.tag !== "open" || props.openModelOn);
+  const modelMentions = Object.entries(lists).flatMap(([who, models]) => Object.keys(models ?? {}).map((name) => `${who}:${name}`));
+  const options: { tag: string; hint: string }[] = typing && typing.start !== menuClosedAt ? [
+    ...people.filter((m) => m.tag.startsWith(typing.typed)),
+    ...(typing.typed ? modelMentions.filter((tag) => tag.startsWith(typing.typed) || tag.split(":")[1].startsWith(typing.typed)).map((tag) => ({ tag, hint: alone ? "Answers this one message" : "This model only" })) : []),
+  ] : [];
   const chosen = Math.min(menuIndex, options.length - 1);
   function pickMention(tag: string) {
     if (!typing) return;
@@ -293,14 +364,31 @@ export function Chat(props: {
         {panel?.start}
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" />}>
-            {MODELS.find((m) => m.id === model)?.label} <ChevronDown className="text-muted-foreground" />
+            {alone ? authorLabel(model, lists) : modelLabel(model, lists)} <ChevronDown className="text-muted-foreground" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-40">
-            <DropdownMenuRadioGroup value={model} onValueChange={(v) => setModel(v as ModelId)}>
-              {MODELS.map((m) => <DropdownMenuRadioItem key={m.id} value={m.id} closeOnClick>{m.label}</DropdownMenuRadioItem>)}
+          <DropdownMenuContent className="w-60">
+            <DropdownMenuRadioGroup value={model} onValueChange={pickModel}>
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Claude</DropdownMenuLabel>
+                {MODELS.map((m) => <DropdownMenuRadioItem key={m.id} value={m.id} closeOnClick>{m.label}</DropdownMenuRadioItem>)}
+              </DropdownMenuGroup>
+              {others.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <p className="px-1.5 py-1 text-xs text-muted-foreground">These answer on their own. Only Claude has the team and approval cards.</p>
+                </>
+              )}
+              {others.map((who) => (
+                <DropdownMenuGroup key={who}>
+                  <DropdownMenuLabel>{NAMES[who]}</DropdownMenuLabel>
+                  <DropdownMenuRadioItem value={who} closeOnClick>Its usual model</DropdownMenuRadioItem>
+                  {Object.values(lists[who] ?? {}).map((name) => <DropdownMenuRadioItem key={name} value={`${who}:${name}`} closeOnClick>{modelLabel(`${who}:${name}`, lists)}</DropdownMenuRadioItem>)}
+                </DropdownMenuGroup>
+              ))}
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
+        {project && <ProjectMenu project={project} />}
         <div className={`ml-auto flex items-center ${panel ? "" : "gap-2"}`}>
           {!panel && <SideBySideSwitch chat={conversationId} className="hidden md:inline-flex" />}
           {!panel && <ProviderDots />}
@@ -340,17 +428,26 @@ export function Chat(props: {
         {empty ? (
           <div className="flex h-full items-center justify-center px-4 text-center">
             <div>
-              <h1 className="text-2xl font-semibold">What can I help with?</h1>
-              <p className="mt-2 text-muted-foreground">Claude answers, and brings in ChatGPT, Gemini or Grok when they are the better tool.</p>
-              <p className="mt-1 text-sm text-muted-foreground">Type @ to pick who does the work. Attach files with the paperclip.</p>
+              <h1 className="text-2xl font-semibold">{project ? `What shall we build in ${project.name}?` : "What can I help with?"}</h1>
+              <p className="mt-2 text-muted-foreground">{project ? "Say it in your own words. Claude makes the files and runs what is needed, only in this project's folder, and you can undo it." : alone ? `${NAMES[whoIs(model)]} answers here, on its own.` : "Claude answers, and brings in ChatGPT, Gemini or Grok when they are the better tool."}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{alone ? "Type @ to let another AI answer one message." : "Type @ to pick who does the work."} Attach files with the paperclip.</p>
             </div>
           </div>
         ) : (
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6" aria-live={panel && !panel.active ? "off" : "polite"}>
-            {messages.map((m) => m.role === "user"
-              ? <UserMessage key={m.id} text={m.contentMd} attachments={m.attachments} />
-              : <AssistantMessage key={m.id} text={m.contentMd} cards={cards} progress={progress} onCard={putCard} />)}
-            {busy && streaming && <AssistantMessage text={streaming} cards={cards} progress={progress} onCard={putCard} />}
+            {messages.map((m, i) => m.role === "user" ? (
+              <Fragment key={m.id}>
+                <UserMessage text={m.contentMd} attachments={m.attachments} />
+                {project && !(busy && i === messages.length - 1) && <UndoButton steps={steps} question={m.id} disabled={busy} />}
+                {project && !busy && messages[i + 1]?.role !== "assistant" && <StepsAfter steps={steps} question={m.id} disabled={busy} />}
+              </Fragment>
+            ) : (
+              <Fragment key={m.id}>
+                <AssistantMessage text={m.contentMd} model={m.model} asked={messages.findLast((x, j) => j < i && x.role === "user")?.model} lists={lists} received={m.received} cards={cards} progress={progress} onCard={putCard} />
+                {project && <StepsAfter steps={steps} question={messages[i - 1]?.id} disabled={busy} />}
+              </Fragment>
+            ))}
+            {busy && streaming && <AssistantMessage text={streaming} model={writer} asked={messages.findLast((m) => m.role === "user")?.model} lists={lists} cards={cards} progress={progress} onCard={putCard} />}
             {busy && !teamBusy && (status || !streaming) && <p className="animate-pulse text-muted-foreground">{status || "Thinking…"}</p>}
           </div>
         )}
@@ -361,14 +458,26 @@ export function Chat(props: {
           <p role="status" className={`mb-2 rounded-lg border px-3 py-2 text-sm ${BANNER_TONE.warn}`}>The connection to Fortlet was lost. Trying again… If this stays, check that Fortlet is running. What was written so far is kept.</p>
         )}
         {error && (
-          <p role="alert" className={`mb-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive ${panel ? "max-h-[25cqh] overflow-y-auto" : ""}`}>{error}</p>
+          <div role="alert" className={`mb-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive ${panel ? "max-h-[25cqh] overflow-y-auto" : ""}`}>
+            <p>{error}</p>
+            {canCarryOn && lists.chatgpt && !busy && <Button size="sm" variant="outline" className="mt-2 text-foreground" onClick={carryOn}>Carry on with ChatGPT</Button>}
+          </div>
+        )}
+        {asking && !busy && (
+          <div role="group" aria-labelledby={`${unsent}-question`} className="mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+            <p id={`${unsent}-question`} role="alert">{okQuestion(asking.who, messages)} Carry on?</p>
+            <div className="mt-2 flex gap-1">
+              <Button size="sm" onClick={sayYes}>Carry on</Button>
+              <Button size="sm" variant="ghost" autoFocus onClick={() => { setAsking(null); box.current?.focus(); }}>Not now</Button>
+            </div>
+          </div>
         )}
         <form
           className="relative rounded-2xl border bg-card p-2 focus-within:ring-2 focus-within:ring-ring/50"
           onSubmit={(e) => { e.preventDefault(); send(); }}
         >
           {options.length > 0 && (
-            <ul role="listbox" aria-label="Mention a teammate" className={`absolute bottom-full left-0 z-10 mb-2 w-72 max-w-full rounded-xl border bg-popover p-1 text-sm shadow-md ${panel ? "max-h-[45cqh] overflow-y-auto" : ""}`}>
+            <ul role="listbox" aria-label="Mention a teammate" className={`absolute bottom-full left-0 z-10 mb-2 w-72 max-w-full overflow-y-auto rounded-xl border bg-popover p-1 text-sm shadow-md ${panel ? "max-h-[45cqh]" : "max-h-80"}`}>
               {options.map((m, i) => (
                 <li key={m.tag} ref={i === chosen ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined} role="option" aria-selected={i === chosen}>
                   <button

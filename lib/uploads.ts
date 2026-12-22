@@ -1,6 +1,6 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { addArtifact } from "@/lib/db/queries";
+import { addArtifact, getArtifact } from "@/lib/db/queries";
 import { dataDir } from "@/lib/data-dir";
 
 // Files attached to a message. They are saved under data/uploads/<conversation>/ with generated names.
@@ -62,6 +62,13 @@ export async function saveUploads(conversationId: string, files: File[]): Promis
   }
   return out;
 }
+
+// The files of a message that was sent before, as far as they are still there.
+export const uploadsOf = (attachmentsJson: string | null): Upload[] =>
+  (JSON.parse(attachmentsJson ?? "[]") as { id: string }[]).flatMap(({ id }) => {
+    const file = getArtifact(id);
+    return file && existsSync(file.path) ? [{ id, name: file.name ?? "file", mime: file.mime, path: file.path, size: statSync(file.path).size }] : [];
+  });
 
 // The attached files as Claude reads them: a list with their ids (for handoffs), then each file's content.
 export function claudeBlocks(uploads: Upload[], openModelOn = false): ClaudeBlock[] {

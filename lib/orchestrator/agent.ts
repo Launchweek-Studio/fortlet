@@ -2,37 +2,46 @@ import { mkdirSync, rmSync } from "node:fs";
 import { basename } from "node:path";
 import { query, type HookCallback, type PermissionResult, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { claudeBudgetState, turnBlockedReason } from "@/lib/budget/caps";
-import { addCost, addMessage, attachDelegationsToMessage, closeAbandonedWork, CUT_OFF, getConversation, getHandoffCards, getMessages, listUnseen, updateConversation, type HandoffCard } from "@/lib/db/queries";
-import type { Message } from "@/lib/db/schema";
+import { addCost, addMessage, attachDelegationsToMessage, closeAbandonedWork, CUT_OFF, getConversation, getHandoffCards, getMessages, listUnseen, setMessageModel, updateConversation, type HandoffCard } from "@/lib/db/queries";
+import type { Message, Project } from "@/lib/db/schema";
 import { claudeEnv } from "@/lib/claude-key";
 import { handoffMarker, withoutHandoffs } from "@/lib/handoff-marker";
 import type { LiveMessage, Mark, Running } from "@/lib/live";
-import { findMentions, mentionInstruction } from "@/lib/mentions";
+import { findMentions, mentionInstruction, pickedModels } from "@/lib/mentions";
 import { TITLE_MODEL } from "@/lib/models";
+import type { StepView } from "@/lib/undo";
 import { TIMEOUTS } from "@/lib/providers/types";
 import { claudeBlocks, type ClaudeBlock, type Upload } from "@/lib/uploads";
-import { asData, buildSystemPrompt, savedChat, teammates } from "./prompt";
+import { NAMES, ONLY_CLAUDE_BUILDS, whoIs } from "@/lib/who-answers";
+import { askOther } from "./other-ai";
+import { beginBuilding, neverStarted, projectGate, projectOptions, PROJECT_STATUS, putBackNote, type ProjectRun } from "./project";
+import { asData, buildSystemPrompt, modelChoices, teammates } from "./prompt";
+import { missedByClaude, receivedLines, savedChat } from "./saved-chat";
 import { approveHandoff, closeLeftoverCards, createTeamTools, TEAM_SERVER, type TurnTools } from "./tools";
 import { dataDir } from "@/lib/data-dir";
 
 export type TurnEvent =
-  | { type: "start"; running: Running }
+  | { type: "start"; running: Running } // also when Claude's safety check took words back or another model goes on: the answer as it is now
   | { type: "text"; delta: string }
+  | { type: "reset" } // the answer starts over (the finished answer of ChatGPT or Gemini replaces the live words)
   | { type: "notice"; text: string } // something the user should know, shown above the message box
-  | { type: "status"; text: string } // what Claude is doing while no text is arriving
+  | { type: "status"; text: string } // what the AI is doing while no text is arriving
   | { type: "handoff"; card: HandoffCard } // a handoff card appeared or changed
   | { type: "progress"; id: string; line: string } // a live line from a running handoff
-  | { type: "done"; message: Message }
+  | { type: "files"; step: StepView } // what an answer or an undo did to the project's files
+  | { type: "done"; message: Message; received?: string } // received: how much of the chat this AI was given
   | { type: "title"; title: string }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; carryOn?: boolean } // carryOn: ChatGPT can take over from here
   | { type: "end" }; // all of it is over, the title included
 
 const OPEN_TOOLS = ["WebSearch", "WebFetch"]; // the only tools Claude may use without anyone deciding
-const STATUS: Record<string, string> = { WebSearch: "Searching the web…", WebFetch: "Reading a web page…" };
+const STATUS: Record<string, string> = { WebSearch: "Searching the web…", WebFetch: "Reading a web page…", ...PROJECT_STATUS };
 const TEAM_PREFIX = `mcp__${TEAM_SERVER}__`;
 
 const CHAT_GONE = "chat_gone"; // Claude Code deletes its own copy of a chat after a while (30 days unless told otherwise)
 const NOT_THE_KEY = "not_the_key";
+const NO_FENCE = "sandbox_required_unavailable"; // the SDK's name for it
+const SAFETY_STOP = "safety_stop"; // Claude's safety check stopped the answer, and no other model went on with it
 const STOP_GRACE_MS = 3000; // how long a stopped answer gets to report what it cost before it is cut off
 
 const FRIENDLY: Record<string, string> = {
@@ -48,7 +57,9 @@ const FRIENDLY: Record<string, string> = {
   verification_required: "Anthropic wants you to verify your account. Sign in at platform.claude.com and follow the steps there.",
   error_max_budget_usd: "Stopped here: this answer used up the rest of Claude's monthly budget. Raise it in Settings to carry on.",
   error_during_execution: "Claude ran into a problem partway through. Try again.",
+  [SAFETY_STOP]: "Claude's safety check stopped this answer. Sending the same message again will most likely end the same way.",
   [CHAT_GONE]: "Claude no longer has its record of this chat. Try again, or start a new chat.",
+  [NO_FENCE]: "The fence around your project could not start on this Mac, so Claude did not start either. Nothing was changed.",
   [NOT_THE_KEY]: "Stopped: Claude was about to use something else than the ANTHROPIC_API_KEY in .env.local. Run npm run doctor to check the key.",
 };
 function friendly(code: string, words: string): string {
@@ -56,32 +67,48 @@ function friendly(code: string, words: string): string {
   return FRIENDLY[code] || words || `Claude could not finish this answer (${code.replaceAll("_", " ")}). Try again.`;
 }
 
+type ProjectGate = (...call: Parameters<Gate>) => Promise<PermissionResult | undefined>;
 type Gate = (toolName: string, input: Record<string, unknown>, ctx: { signal: AbortSignal; toolUseID: string }) => Promise<PermissionResult>;
 
 // Who decides about a tool call. Anything not named here is refused.
-export async function decideTool(name: string, input: Record<string, unknown>, ctx: Parameters<Gate>[2], handoff?: Gate): Promise<PermissionResult> {
+export async function decideTool(name: string, input: Record<string, unknown>, ctx: Parameters<Gate>[2], gates: { handoff?: Gate; project?: ProjectGate } = {}): Promise<PermissionResult> {
+  const inProject = await gates.project?.(name, input, ctx); // first: opening a web page is free in a chat, and not in a project
+  if (inProject) return inProject;
   if (OPEN_TOOLS.includes(name)) return { behavior: "allow", updatedInput: input };
-  if (handoff && name.startsWith(TEAM_PREFIX)) return handoff(name.slice(TEAM_PREFIX.length), input, ctx);
+  if (gates.handoff && name.startsWith(TEAM_PREFIX)) return gates.handoff(name.slice(TEAM_PREFIX.length), input, ctx);
   return { behavior: "deny", message: `${name} is not available in Fortlet.` };
 }
 
 // Some tools can mark themselves "always allow", and the SDK then skips decideTool (checked with a stand-in).
 // Answering "ask" here sends any tool this app does not know to decideTool anyway, which refuses it.
-export const alwaysAsk: HookCallback = async (e) =>
-  e.hook_event_name === "PreToolUse" && !OPEN_TOOLS.includes(e.tool_name) && !e.tool_name.startsWith(TEAM_PREFIX) ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } } : {};
+const alwaysAskExcept = (open: string[]): HookCallback => async (e) =>
+  e.hook_event_name === "PreToolUse" && !open.includes(e.tool_name) && !e.tool_name.startsWith(TEAM_PREFIX) ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } } : {};
+export const alwaysAsk = alwaysAskExcept(OPEN_TOOLS);
+export const alwaysAskInProject = alwaysAskExcept(["WebSearch"]);
+
+// Words of an answer as they arrive. `id`: the SDK's message they belong to, known a moment later. Words that are taken back become empty.
+interface Piece { text: string; id?: string }
 
 // One call to Claude through the Agent SDK. Never throws: problems come back in `error`.
 async function askClaude(o: {
   prompt: string | ClaudeBlock[]; // plain text, or text plus attached images and documents
   model: string; system: string; cwd: string;
-  abort: AbortController; resume?: string | null; chat: boolean; onText?: (delta: string) => void; onStatus?: (text: string) => void;
+  abort: AbortController; resume?: string | null; chat: boolean; onText?: (piece: Piece) => void; onStatus?: (text: string) => void;
   team?: ReturnType<typeof createTeamTools>; // the handoff tools, for chat turns
   gate?: Gate; // asks the user before a handoff when one needs their OK
+  building?: { project: Project; gate: ProjectGate }; // only for a chat in a project: without it Claude has no file tools at all
   onSession?: (id: string) => void;
+  onSafetyStop?: (model?: string) => void; // words were taken back, or this other model goes on, or both
 }) {
-  let text = "", sessionId: string | undefined, code = "", sdkWords = "";
+  let sessionId: string | undefined, code = "", sdkWords = "";
   let costUsd: number | null = null, tokensIn: number | null = null, tokensOut: number | null = null;
-  const emit = (d: string) => { if (!o.abort.signal.aborted) { text += d; o.onText?.(d); } }; // Stop takes effect at once
+  const pieces: Piece[] = [], said = () => pieces.map((p) => p.text).join("");
+  const emit = (text: string) => { if (!o.abort.signal.aborted) { const piece = { text }; pieces.push(piece); o.onText?.(piece); } }; // Stop takes effect at once
+  const takeBack = (ids: (string | undefined)[], model?: string) => {
+    const gone = pieces.filter((p) => p.text && ids.includes(p.id));
+    for (const p of gone) p.text = "";
+    if (gone.length || model) o.onSafetyStop?.(model);
+  };
   // The line to Claude stays open until the answer is complete. Only then can Stop ask it to stop, and only a stop
   // that was asked for reports what the answer cost so far. If that takes too long, it is cut off.
   let hangUp = () => {};
@@ -101,22 +128,24 @@ async function askClaude(o: {
   else o.abort.signal.addEventListener("abort", stop, { once: true });
   try {
     mkdirSync(o.cwd, { recursive: true });
+    const own = o.building && projectOptions(o.building.project, o.system);
     claude = query({
       prompt: oneMessage(),
       options: {
         model: o.model,
-        cwd: o.cwd,
-        env: claudeEnv(basename(o.cwd)), // both folders are named after the chat
-        settingSources: [], // none of the Claude Code settings or CLAUDE.md files on this Mac
+        cwd: own?.cwd ?? o.cwd,
+        env: { ...claudeEnv(basename(o.cwd)), ...own?.env }, // both folders are named after the chat
+        settingSources: [], // none of the Claude Code settings or CLAUDE.md files on this Mac, and nothing that came with a project
         skills: [], // and no skills, built-in ones included
-        systemPrompt: o.system,
-        settings: { disableClaudeAiConnectors: true }, // none of the services connected to a Claude account
-        tools: o.chat ? OPEN_TOOLS : [], // no Bash, no file tools
+        systemPrompt: own?.systemPrompt ?? o.system,
+        sandbox: own?.sandbox,
+        settings: { ...own?.settings, disableClaudeAiConnectors: true }, // none of the services connected to a Claude account
+        tools: o.chat ? [...OPEN_TOOLS, ...(own?.tools ?? [])] : [], // no Bash and no file tools, except in a project
         mcpServers: o.team ? { [TEAM_SERVER]: o.team } : undefined,
         maxBudgetUsd: Math.max(1, budget - spent), // checked between steps, so the last step can still pass it. Never under a dollar: that could stop every answer halfway.
         permissionMode: "default",
-        hooks: { PreToolUse: [{ hooks: [alwaysAsk], onFailure: "block" }] },
-        canUseTool: (name, input, ctx) => decideTool(name, input, ctx, o.team && o.gate),
+        hooks: { PreToolUse: [{ hooks: [own ? alwaysAskInProject : alwaysAsk], onFailure: "block" }] },
+        canUseTool: (name, input, ctx) => decideTool(name, input, ctx, { handoff: o.team && o.gate, project: o.building?.gate }),
         includePartialMessages: true,
         resume: o.resume ?? undefined,
         persistSession: o.chat, // chats must be resumable, one-off calls (titles) leave nothing behind
@@ -133,19 +162,29 @@ async function askClaude(o: {
       }
       if (m.type === "stream_event" && m.parent_tool_use_id === null) {
         const e = m.event;
-        if (e.type === "message_start" && text && !text.endsWith("\n\n")) emit("\n\n"); // a new step after a web search or handoff
+        if (e.type === "message_start" && said() && !said().endsWith("\n\n")) emit("\n\n"); // a new step after a web search or handoff
         if (e.type === "content_block_delta" && e.delta.type === "text_delta") emit(e.delta.text);
         if (e.type === "content_block_start" && e.content_block.type === "tool_use") o.onStatus?.(STATUS[e.content_block.name] ?? (e.content_block.name.startsWith(TEAM_PREFIX) ? "Handing work to the team…" : "Working…"));
+        if (e.type === "message_delta" && e.delta.stop_reason === "refusal") takeBack([undefined]); // stopped in the middle of a sentence: the SDK keeps no message of that
       }
-      if (m.type === "assistant" && m.error) code = m.error;
+      if (o.building && m.type === "user" && Array.isArray(m.message.content) && !o.abort.signal.aborted && m.message.content.some((b) => b.type === "tool_result")) o.onStatus?.("Thinking…"); // a step is done
+      // Claude's safety check stopped one model and another one goes on. The SDK names what it takes back here, in the first new message, or in both.
+      // The next message starts on the picked model again, because each one names its model (checked on 2026-12-22 with SDK 0.3.354).
+      if (m.type === "system" && m.subtype === "model_refusal_fallback" && m.scope !== "local") takeBack(m.retracted_message_uuids ?? [], m.fallback_model);
+      if (m.type === "system" && m.subtype === "model_refusal_no_fallback") code = SAFETY_STOP;
+      if (m.type === "assistant" && m.parent_tool_use_id === null) {
+        if (m.supersedes) takeBack(m.supersedes);
+        for (const p of pieces) p.id ??= m.uuid;
+      }
+      if (m.type === "assistant" && m.error && code !== SAFETY_STOP) code = m.error; // after a safety stop this only says "invalid_request"
       if (m.type === "result") {
         costUsd = m.total_cost_usd;
         tokensIn = m.usage.input_tokens + m.usage.cache_read_input_tokens + m.usage.cache_creation_input_tokens;
         tokensOut = m.usage.output_tokens;
         hangUp();
-        if (m.subtype !== "success") code ||= m.errors.some((e) => e.includes("No conversation found")) ? CHAT_GONE : m.subtype;
-        else if (m.is_error && !text) { code ||= "error"; sdkWords = m.result; } // the "answer" is then the SDK's own error line, not Claude's words
-        else if (!text && !code) emit(m.result);
+        if (m.subtype !== "success") code ||= m.errors.some((e) => e.includes("No conversation found")) ? CHAT_GONE : m.startup_failure_reason === NO_FENCE ? NO_FENCE : m.subtype;
+        else if (m.is_error && !said()) { code ||= "error"; sdkWords = m.result; } // the "answer" is then the SDK's own error line, not Claude's words
+        else if (!said() && !code) emit(m.result);
       }
     }
   } catch (e) {
@@ -156,18 +195,20 @@ async function askClaude(o: {
     o.abort.signal.removeEventListener("abort", stop);
   }
   if (o.abort.signal.aborted) code = ""; // the user stopped it: whatever it complained about on the way out is not a problem
-  return { text, sessionId, code, error: friendly(code, sdkWords), costUsd, tokensIn, tokensOut };
+  return { text: said(), sessionId, code, error: friendly(code, sdkWords), costUsd, tokensIn, tokensOut };
 }
 
 // Turns run on the server, independent of the browser. Pages only watch.
 interface Turn {
   question: string; // the id of the message it answers
-  text: string; notices: string[]; abort: AbortController; handoffIds: string[];
+  model: string; // who is writing it: another Claude model than was picked when the safety check stopped that one
+  status: string; text: string; notices: string[]; abort: AbortController; handoffIds: string[];
   asking: Set<string>; // cards that wait for the user's OK
 }
-const g = globalThis as { __fortletTurns?: Map<string, Turn>; __fortletErrors?: Map<string, string>; __fortletWatchers?: Set<(m: LiveMessage) => void> };
+interface Problem { message: string; carryOn?: boolean }
+const g = globalThis as { __fortletTurns?: Map<string, Turn>; __fortletErrors?: Map<string, Problem>; __fortletWatchers?: Set<(m: LiveMessage) => void> };
 const turns = (g.__fortletTurns ??= new Map<string, Turn>());
-const errors = (g.__fortletErrors ??= new Map<string, string>());
+const errors = (g.__fortletErrors ??= new Map<string, Problem>());
 const watchers = (g.__fortletWatchers ??= new Set<(m: LiveMessage) => void>());
 const tell = (m: LiveMessage) => { for (const watcher of [...watchers]) watcher(m); };
 
@@ -177,7 +218,7 @@ export const lastError = (conversationId: string) => errors.get(conversationId);
 export const stopTurn = (conversationId: string) => turns.get(conversationId)?.abort.abort();
 
 const runningNow = (conversationId: string, turn: Turn): Running =>
-  ({ conversationId, question: turn.question, text: turn.text, notices: turn.notices, cards: getHandoffCards(conversationId).filter((c) => turn.handoffIds.includes(c.id)) });
+  ({ conversationId, question: turn.question, model: turn.model, status: turn.status, text: turn.text, notices: turn.notices, cards: getHandoffCards(conversationId).filter((c) => turn.handoffIds.includes(c.id)) });
 const markOfTurn = (turn: Turn): Mark => (turn.asking.size ? "approval" : "working");
 
 // Everything that happens in every chat from here on, after one snapshot of how things are now.
@@ -195,11 +236,14 @@ export function announceMark(conversationId: string) {
   tell({ type: "mark", conversationId, mark: !conversation ? null : turn ? markOfTurn(turn) : conversation.unseen });
 }
 
+// An undo changed files: every page that shows this chat says so.
+export const announceStep = (step: StepView, conversationId: string) => tell({ type: "event", conversationId, question: step.messageId, event: { type: "files", step } });
+
 // An answer failed before its first word and Fortlet has been restarted since. Whether the restart was the reason is not known any more.
 export function explainLostAnswer(conversationId: string) {
   const c = getConversation(conversationId);
   if (c?.unseen !== "failed" || c.draftMd || turns.has(conversationId) || errors.has(conversationId) || getMessages(conversationId).at(-1)?.role !== "user") return;
-  errors.set(conversationId, "This answer stopped before its first word. Fortlet was restarted since then, so the reason is no longer known. Send your message again.");
+  errors.set(conversationId, { message: "This answer stopped before its first word. Fortlet was restarted since then, so the reason is no longer known. Send your message again." });
 }
 
 // The chat is on screen, so how its last answer ended is no longer news.
@@ -210,37 +254,51 @@ export function markSeen(conversationId: string) {
   announceMark(conversationId);
 }
 
-// What the answers being written right now cost is only known at the end, so the budget sets something aside for each.
-export const newAnswerProblem = () => turnBlockedReason(turns.size);
+// What Claude's answers being written right now cost is only known at the end, so the budget sets something aside for each.
+export const newAnswerProblem = () => turnBlockedReason([...turns.values()].filter((t) => whoIs(t.model) === "claude").length);
 
-export function startTurn(conversationId: string, userText: string, uploads: Upload[] = [], questionId: string = crypto.randomUUID()) {
+// `model`: who answers this one message. `carryOn`: another AI answers a message that is already in the chat, after Claude could not finish.
+export function startTurn(conversationId: string, userText: string, uploads: Upload[] = [], questionId: string = crypto.randomUUID(), o: { model?: string; carryOn?: boolean } = {}) {
   const conversation = getConversation(conversationId);
   if (!conversation || turns.has(conversationId)) throw new Error("Conversation is missing or already answering.");
   // Nothing from here to the moment this answer is registered waits for anything, so two chats can never both take the last of the budget.
-  const overBudget = newAnswerProblem();
+  const model = o.model ?? conversation.model, who = whoIs(model), claude = who === "claude";
+  if (!claude && conversation.projectId) throw new Error(ONLY_CLAUDE_BUILDS);
+  const overBudget = claude ? newAnswerProblem() : null; // the budget is Claude's
   if (overBudget) throw new Error(overBudget);
   closeAbandonedWork(conversationId); // the app was closed mid-answer and this page was never reloaded: keep that answer first
-  const earlier = getMessages(conversationId);
-  const turn: Turn = { question: questionId, text: "", notices: [], abort: new AbortController(), handoffIds: [], asking: new Set() };
-  const emit = (event: TurnEvent) => tell({ type: "event", conversationId, question: questionId, event });
+  const saved = getMessages(conversationId), at = o.carryOn ? saved.findIndex((m) => m.id === questionId) : saved.length;
+  const earlier = saved.slice(0, at), begun = saved.slice(at + 1); // begun: what Claude wrote before it had to stop
+  const turn: Turn = { question: questionId, model, status: "", text: "", notices: [], abort: new AbortController(), handoffIds: [], asking: new Set() };
+  const emit = (event: TurnEvent) => {
+    if (event.type === "status") turn.status = event.text;
+    else if (event.type === "text") turn.status = "";
+    tell({ type: "event", conversationId, question: questionId, event });
+  };
   const release = () => {
     if (turns.get(conversationId) !== turn) return;
     turns.delete(conversationId);
     announceMark(conversationId);
   };
-  const fail = (message: string) => { errors.set(conversationId, message); emit({ type: "error", message }); };
+  const fail = (message: string, carryOn?: boolean) => { errors.set(conversationId, { message, carryOn }); emit({ type: "error", message, carryOn }); };
+  const status = (text: string) => emit({ type: "status", text });
   const notice = (text: string) => { turn.notices.push(text); emit({ type: "notice", text }); };
   const cwd = dataDir("scratch", conversationId);
+  const show = () => emit({ type: "start", running: runningNow(conversationId, turn) });
+  let pieces: Piece[] = []; // turn.text, with the markers of the handoff cards as pieces of their own: a handoff that ran is never taken back
+  const write = (piece: Piece) => { pieces.push(piece); turn.text += piece.text; emit({ type: "text", delta: piece.text }); };
 
   // What Claude reads: what it may have missed, any @mention turned into a plain instruction, the user's words, then the attached files.
   const mentions = findMentions(userText);
   const team = teammates();
-  const attached = uploads.length ? claudeBlocks(uploads, team.ready.includes("open")) : [];
-  const last = earlier.at(-1)?.contentMd ?? "";
-  const unfinished = last.endsWith(CUT_OFF) ? `Your last answer was cut off when the app closed, and you have no record of it. The user can see this much of it: ${asData(withoutHandoffs(last))}\n\nTheir new message:` : "";
+  const { pins } = pickedModels(userText, modelChoices()); // names that are not on the list were refused before this
+  const attached = claude && uploads.length ? claudeBlocks(uploads, team.ready.includes("open")) : [];
+  const last = earlier.at(-1)?.contentMd ?? "", missing = conversation.projectId ? neverStarted(conversationId, earlier) : missedByClaude(earlier);
+  const why = conversation.projectId ? "These messages of the user's never reached you: they pressed Stop, or you could not start. Nothing was done about them, and if the new message wants something else instead, follow the new message" : "Other AIs answered in this chat since your last answer. Here is what you missed";
+  const unfinished = missing.length ? savedChat(missing, "claude", why).text : last.endsWith(CUT_OFF) ? `Your last answer was cut off when the app closed, and you have no record of it. The user can see this much of it: ${asData(withoutHandoffs(last))}\n\nTheir new message:` : "";
   const promptFor = (session: string | null): string | ClaudeBlock[] => {
-    const missed = session ? unfinished : savedChat(earlier);
-    const words = [missed, mentionInstruction(mentions, team.ready, team.missing), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
+    const missed = session ? unfinished : savedChat(earlier, "claude").text;
+    const words = [missed, conversation.projectId && putBackNote(conversationId, questionId), mentionInstruction(mentions, team.ready, team.missing, pins), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
     return attached.length ? [{ type: "text", text: words }, ...attached] : words;
   };
   const claudeAlone = mentions.has("claude") && mentions.size === 1; // @claude: no handoff tools this turn
@@ -254,12 +312,10 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   let draft = "";
   const saveDraft = () => { if (turn.text !== draft) updateConversation(conversationId, { draftMd: (draft = turn.text) }); };
   const forTools: TurnTools = {
-    conversationId, signal: handoffStop.signal, handoffIds: turn.handoffIds, pending, approved: new Map(),
+    conversationId, inProject: !!conversation.projectId, pins, signal: handoffStop.signal, handoffIds: turn.handoffIds, pending, approved: new Map(),
     mark: (id) => {
       if (turn.abort.signal.aborted) return;
-      const delta = `\n\n${handoffMarker(id)}\n\n`;
-      turn.text += delta;
-      emit({ type: "text", delta });
+      write({ text: `\n\n${handoffMarker(id)}\n\n` });
       saveDraft();
     },
     push: (card) => {
@@ -278,7 +334,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
         signal.addEventListener("abort", stop, { once: true });
         const timer = setTimeout(stop, TIMEOUTS.text);
         const r = await askClaude({
-          prompt: question, model: "claude-sonnet-5-5", cwd, abort, chat: false,
+          prompt: question, model: "claude-sonnet-5-6", cwd, abort, chat: false,
           system: "You are one member of a panel of AIs that each answer the same question independently. Give your own best answer, direct and complete. Never use em dashes.",
         });
         clearTimeout(timer);
@@ -289,17 +345,26 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       return seat;
     },
   };
+  const building: ProjectRun | undefined = conversation.projectId ? { projectId: conversation.projectId, t: forTools, sites: new Map(), status } : undefined;
+  let copies: Awaited<ReturnType<typeof beginBuilding>> | undefined, reached = false;
   const teamTools = claudeAlone ? undefined : createTeamTools(forTools);
   let sessionId = conversation.sdkSessionId;
   let carried = conversation.sessionCostUsd ?? 0; // a continued chat reports its cost so far, earlier answers included
   const attempt = async () => {
+    if (!claude) return askOther({ model, conversationId, questionId, earlier, begun, text: userText, uploads, signal: turn.abort.signal, onText: (text) => write({ text }), onStatus: status, onReset: () => { turn.text = ""; emit({ type: "reset" }); } });
     const r = await askClaude({
-      prompt: promptFor(sessionId), model: conversation.model, system: buildSystemPrompt(), cwd,
+      prompt: promptFor(sessionId), model, system: buildSystemPrompt(), cwd,
       abort: turn.abort, resume: sessionId, chat: true, team: teamTools,
-      onSession: (id) => updateConversation(conversationId, { sdkSessionId: (sessionId = id), sessionCostUsd: carried }),
+      building: building && copies && "project" in copies ? { project: copies.project, gate: (toolName, input, ctx) => projectGate(building, toolName, input, ctx) } : undefined,
+      onSession: (id) => { reached = true; updateConversation(conversationId, { sdkSessionId: (sessionId = id), sessionCostUsd: carried }); },
       gate: (toolName, input, ctx) => approveHandoff(forTools, toolName, input, ctx),
-      onText: (delta) => { turn.text += delta; emit({ type: "text", delta }); },
-      onStatus: (text) => emit({ type: "status", text }),
+      onText: write, onStatus: status,
+      onSafetyStop: (other) => {
+        turn.model = other ?? turn.model;
+        turn.text = pieces.map((p) => p.text).join("");
+        turn.status = "";
+        show();
+      },
     });
     if (!r.costUsd) return r; // nothing reported, or a crash that reports zero: the running total stands
     const total = r.costUsd, before = total >= carried ? carried : 0;
@@ -307,64 +372,86 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
     return { ...r, costUsd: total - before };
   };
 
-  const question = addMessage({
-    id: questionId, conversationId, role: "user", contentMd: userText,
+  if (o.carryOn) setMessageModel(questionId, model);
+  else addMessage({
+    id: questionId, conversationId, role: "user", contentMd: userText, model,
     attachmentsJson: uploads.length ? JSON.stringify(uploads.map(({ id, name, mime }) => ({ id, name, mime }))) : null,
   });
   errors.delete(conversationId);
   updateConversation(conversationId, { unseen: "failed" }); // until it ends in another way, so a crash counts as failed
   turns.set(conversationId, turn); // last, so that nothing above can fail and leave the chat marked as answering
-  emit({ type: "start", running: runningNow(conversationId, turn) });
+  show();
   announceMark(conversationId);
   const drafts = setInterval(saveDraft, 1000);
 
   void (async () => {
     try {
-      let r = await attempt();
+      // In a project: first wait in line and save a copy. When that fails, Claude does not start.
+      copies = building && await beginBuilding(building, { conversationId, messageId: questionId, signal: turn.abort.signal });
+      // While it waited, the answers before it may have used up the budget. An empty reason: the user pressed Stop.
+      const reason = copies && ("error" in copies ? copies.error : turnBlockedReason());
+      let r: Awaited<ReturnType<typeof attempt>> = reason != null
+        ? { text: "", sessionId: undefined, code: "", error: reason, costUsd: null, tokensIn: null, tokensOut: null }
+        : await attempt();
 
       // Claude's own record of this chat is gone: start a new one from the text saved here.
       if (r.code === CHAT_GONE && sessionId && !turn.abort.signal.aborted) {
         sessionId = null;
         carried = 0;
-        notice("Claude's own record of this chat was deleted, so it is carrying on from the saved text. If it needs a file you attached earlier, attach it again.");
+        const { left } = savedChat(earlier, "claude");
+        notice(`Claude's own record of this chat was deleted, so it is carrying on from the saved text${left ? `, without ${left} of the older messages because they did not all fit` : ""}. If it needs a file you attached earlier, attach it again.`);
         r = await attempt();
       }
 
       handoffStop.abort();
       await Promise.allSettled([...pending]); // every card has its final state before the answer is saved
       closeLeftoverCards(forTools);
+      if (copies && "finish" in copies) {
+        const { step, problem } = await copies.finish(reached); // also after a stop or a failure
+        if (step) emit({ type: "files", step });
+        if (problem) notice(problem);
+      }
       clearInterval(drafts); // before the answer is saved, or a late draft would bring it back a second time
       if (!getConversation(conversationId)) return; // deleted while it was answering
-      const content = turn.text.trim(); // Claude's words plus the markers that place the handoff cards
-      let saved: Message | undefined;
+      const content = turn.text.trim(); // the AI's words plus the markers that place the handoff cards
+      let answer: Message | undefined;
       if (content) {
-        const message = (saved = addMessage({ conversationId, role: "assistant", contentMd: content, tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: r.costUsd }));
+        const message = (answer = addMessage({ conversationId, role: "assistant", contentMd: content, model: turn.model, tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUsd: r.costUsd }));
         attachDelegationsToMessage(turn.handoffIds, message.id);
         if (councilCost) addCost(message.id, councilCost);
-        emit({ type: "done", message });
-      } else if (r.costUsd || councilCost) addCost(question.id, (r.costUsd ?? 0) + councilCost); // stopped or failed before the first word, but not free
+        emit({ type: "done", message, received: receivedLines(getMessages(conversationId))[message.id] });
+      } else if (r.costUsd || councilCost) addCost(questionId, (r.costUsd ?? 0) + councilCost); // stopped or failed before the first word, but not free
       const stopped = turn.abort.signal.aborted;
-      const problem = r.error || (!content && !stopped ? "Claude returned an empty answer. Try again." : "");
+      const problem = r.error || (!content && !stopped ? `${NAMES[who]} returned an empty answer. Try again.` : "");
       // After the answer: if saving that fails, the draft is still there.
       updateConversation(conversationId, { sdkSessionId: sessionId, sessionCostUsd: carried, draftMd: null, unseen: problem ? "failed" : stopped ? null : "finished" });
-      if (problem) fail(problem);
+      // The key has no credit left, or this month's budget is used up: ChatGPT can take over, on a plan of its own.
+      const out = r.code === "billing_error" || r.code === "error_max_budget_usd";
+      if (problem) fail(problem, (out && !conversation.projectId && !!modelChoices().chatgpt) || undefined);
 
       release(); // the answer is saved: the next message may start while the title is still being written
+      if (copies && "finish" in copies) copies.leave();
       const untitled = () => getConversation(conversationId)?.title === "New chat"; // asked twice: the user may rename the chat while its title is being written
       if (content && !r.error && untitled()) { // after an error the next answer brings the title
-        const t = await askClaude({
-          prompt: `Write a title of 3 to 6 words for a conversation that starts like this. No quotes, no ending punctuation.\n\nUser: ${(userText || uploads.map((u) => u.name).join(", ")).slice(0, 1000)}\n\nAssistant: ${withoutHandoffs(content).slice(0, 1000)}`,
-          model: TITLE_MODEL, system: "You write short conversation titles. Reply with the title only.", cwd,
-          abort: new AbortController(), chat: false,
-        });
-        const title = t.text.trim().replace(/^["']+|["'.]+$/g, "").slice(0, 80);
-        if (saved && t.costUsd) addCost(saved.id, t.costUsd); // the title call is part of what this answer cost
+        const about = userText || uploads.map((u) => u.name).join(", ");
+        let title = about.trim().split(/\s+/).slice(0, 8).join(" "); // only Claude writes titles, and it may be out of money
+        if (claude) {
+          const t = await askClaude({
+            prompt: `Write a title of 3 to 6 words for a conversation that starts like this. No quotes, no ending punctuation.\n\nUser: ${about.slice(0, 1000)}\n\nAssistant: ${withoutHandoffs(content).slice(0, 1000)}`,
+            model: TITLE_MODEL, system: "You write short conversation titles. Reply with the title only.", cwd,
+            abort: new AbortController(), chat: false,
+          });
+          title = t.text.trim().replace(/^["']+|["'.]+$/g, "");
+          if (answer && t.costUsd) addCost(answer.id, t.costUsd); // the title call is part of what this answer cost
+        }
+        title = title.slice(0, 80);
         if (title && untitled()) { updateConversation(conversationId, { title }); emit({ type: "title", title }); }
       }
     } catch (e) {
       fail(e instanceof Error ? e.message : String(e));
     } finally {
       clearInterval(drafts);
+      if (copies && "finish" in copies) { await copies.finish(reached); copies.leave(); } // it did both already, unless something above failed
       release();
       emit({ type: "end" });
       // Deleted during the answer or its title: Claude's program may have written on after that.

@@ -35,6 +35,12 @@ describe("ChatGPT (Codex CLI)", () => {
     expect(Date.now() - started).toBeLessThan(10_000); // a second try would wait 20 seconds first
   });
 
+  test("a refused model: the card gives the tool's reason", async () => {
+    play("refused");
+    const r = await askChatGPT(request("chatgpt", "text", { model: "gpt-x" }));
+    expect(r).toMatchObject({ ok: false, error: "ChatGPT (Codex CLI) failed: That model is not supported with this account." });
+  }, 40_000); // a quick failure is tried once more after 20 seconds
+
   test("signed out: gives the command that fixes it", async () => {
     play("signed-out");
     const r = await askChatGPT(request("chatgpt", "text"));

@@ -1,17 +1,9 @@
-import { mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync } from "node:fs";
 import { extname, join } from "node:path";
 import { addArtifact } from "@/lib/db/queries";
 import type { CliResult } from "./run-subprocess";
 import type { DelegateResult, ImageArtifact, ProviderId } from "./types";
 import { dataDir } from "../data-dir";
-
-// Every run gets a fresh, empty folder. A CLI never runs in the repo or the home folder.
-export function scratchDir(taskId: string) {
-  const dir = dataDir("scratch", taskId);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
 
 const IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 
@@ -41,8 +33,10 @@ export function failure(provider: ProviderId, name: string, loginFix: string, r:
   if (r.cancelled) return { ...base, error: "Cancelled." };
   if (r.missing) return { ...base, needsLogin: true, error: `${name} is not installed. The Providers page shows how to set it up.` };
   if (r.needsLogin) return { ...base, needsLogin: true, error: `${name} is signed out. Fix: run "${loginFix}" in Terminal.` };
+  if (r.noCredit) return { ...base, quotaHit: true, error: `${name} has no credit left, and waiting does not bring it back. Fix: add credit to that account or change its plan.${r.quotaNote ? ` It said: "${r.quotaNote}"` : ""}` };
   if (r.quotaHit) return { ...base, quotaHit: true, error: `${name} is out of quota or rate-limited right now. Not retried.${r.quotaNote ? ` It said: "${r.quotaNote}"` : ""}` };
   if (r.timedOut) return { ...base, error: `${name} took too long and was stopped.` };
-  if (r.code !== 0) return { ...base, error: `${name} failed: ${firstLine(r.stderr || r.stdout) || `exit code ${r.code}`}` };
+  const said = r.stderr.replace(/^\s*warning:.*$/gim, "").trim(); // a warning is not why it failed: Grok gives one at every start inside its fence
+  if (r.code !== 0) return { ...base, error: `${name} failed: ${firstLine(said || r.stdout || r.stderr) || `exit code ${r.code}`}` };
   return null;
 }

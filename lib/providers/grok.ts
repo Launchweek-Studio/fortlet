@@ -4,7 +4,8 @@ import OpenAI from "openai";
 import { EXPECTED_CALL_USD, grokCapProblem } from "@/lib/budget/caps";
 import { getSetting, setSetting } from "@/lib/db/queries";
 import { grokPath } from "@/lib/settings";
-import { failure, firstLine, scratchDir } from "./artifacts";
+import { failure, firstLine } from "./artifacts";
+import { GROK_FENCE, grokProgram, limitsProblem, scratchDir } from "./file-fence";
 import { estimateTokens, grokCostUsd, keyProblem, notCharged, xCitations } from "./read-results";
 import { onPath, runCli, runSubprocess, withLimit } from "./run-subprocess";
 import type { DelegateRequest, DelegateResult } from "./types";
@@ -70,6 +71,8 @@ export async function askGrok(req: DelegateRequest): Promise<DelegateResult> {
 }
 
 async function viaCli(req: DelegateRequest, f: Filters, started: number): Promise<Outcome> {
+  const off = await limitsProblem("grok");
+  if (off) return { provider: "grok", ok: false, text: "", images: [], citations: [], durationMs: Date.now() - started, path: "plan", error: `${off.problem}. Fix: ${off.fix}` };
   const dir = scratchDir(req.taskId);
   const isSearch = req.mode === "x_search";
   const prompt = isSearch
@@ -80,16 +83,16 @@ async function viaCli(req: DelegateRequest, f: Filters, started: number): Promis
       `If X search is not available to you, reply with exactly: ${NO_SEARCH}\n\nTask: ${req.brief}`
     : `Answer the task below directly. Do not create or modify files.\n\nTask: ${req.brief}`;
 
-  // Flags verified against `grok --help` (grok 2.0.21).
+  // Flags verified against `grok --help` (grok 2.0.21). What it can reach on this Mac: file-fence.ts.
   const r = await withLimit("grok", 1, async () => {
     req.onRunning?.();
     const who = await runSubprocess({ cmd: "grok", args: ["whoami"], timeoutMs: 15_000 });
     if (!who.missing && who.code !== 0) return { ...who, needsLogin: true, quotaHit: false, cancelled: false };
     return runCli({
       taskId: req.taskId,
-      cmd: "grok",
+      cmd: grokProgram(),
       // Nobody can approve a command or a file change here, and Grok drops its whole answer when it asks for one. So it gets neither tool.
-      args: ["-p", prompt, "--output-format", "json", "--no-memory", "--no-subagents", "--max-turns", "12", "--disallowed-tools", "run_terminal_cmd,write,search_replace"],
+      args: ["-p", prompt, "--output-format", "json", "--max-turns", "12", ...GROK_FENCE],
       cwd: dir,
       timeoutMs: req.timeoutMs,
       signal: req.signal,

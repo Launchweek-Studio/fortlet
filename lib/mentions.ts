@@ -10,17 +10,33 @@ export const MENTIONS = [
 ] as const;
 export type MentionTag = (typeof MENTIONS)[number]["tag"];
 
-const MENTION = /(^|[\s(])@(chatgpt|gemini|grok|open(?!-)|all|claude)\b/gi;
+const MENTION = /(^|[\s(])@(chatgpt|gemini|grok|open(?!-)|all|claude)\b(?::([\w.-]*\w))?/gi;
 export const findMentions = (text: string) => new Set([...text.matchAll(MENTION)].map((m) => m[2].toLowerCase() as MentionTag));
+
+export type ModelLists = Partial<Record<string, Record<string, string>>>; // teammate -> short name -> the tool's own name
+export type Pins = Partial<Record<string, string[]>>; // teammate -> the exact models this message asks for
+
+// Reads "@gemini:neon" (or the tool's own name after the colon). Names that are not on the list come back in `unknown`.
+export function pickedModels(text: string, lists: ModelLists): { pins: Pins; unknown: string[] } {
+  const pins: Pins = {}, unknown: string[] = [];
+  for (const [, , tag, name] of text.matchAll(MENTION)) {
+    if (!name) continue;
+    const who = tag.toLowerCase(), list = Object.entries(lists[who] ?? {});
+    const model = list.find((entry) => entry.some((x) => x.toLowerCase() === name.toLowerCase()))?.[1];
+    if (!model) unknown.push(`@${who}:${name}`);
+    else if (!pins[who]?.includes(model)) (pins[who] ??= []).push(model);
+  }
+  return { pins, unknown };
+}
 
 // The mention being typed just before the cursor ("@ge"), for the autocomplete menu. Null when there is none.
 export function mentionBeingTyped(text: string, cursor: number): { start: number; typed: string } | null {
-  const m = /(^|[\s(])@(\w*)$/.exec(text.slice(0, cursor));
+  const m = /(^|[\s(])@([\w:.-]*)$/.exec(text.slice(0, cursor));
   return m ? { start: cursor - m[2].length - 1, typed: m[2].toLowerCase() } : null;
 }
 
 // What Claude is told when a message carries mentions. `enabled` lists the teammates that can be handed work, `missing` the ones that are switched on but not installed.
-export function mentionInstruction(tags: Set<MentionTag>, enabled: string[], missing: string[] = []): string {
+export function mentionInstruction(tags: Set<MentionTag>, enabled: string[], missing: string[] = [], pins: Pins = {}): string {
   if (tags.size === 0) return "";
   if (tags.has("claude") && tags.size === 1) return "[The user wrote @claude: answer this yourself. No handoffs this turn.]";
   const lines: string[] = [];
@@ -32,8 +48,11 @@ export function mentionInstruction(tags: Set<MentionTag>, enabled: string[], mis
   }
   for (const tag of ["chatgpt", "gemini", "grok"] as const) {
     if (!tags.has(tag) || tags.has("all")) continue;
-    lines.push(enabled.includes(tag)
-      ? `The user wrote @${tag}: hand this to ${tag} with ask_${tag} this turn (required), then check its result and merge it into your answer.`
+    const models = pins[tag] ?? [];
+    lines.push(enabled.includes(tag) && models.length > 1
+      ? `The user picked ${models.length} ${tag} models: call ask_${tag} once for each of ${models.join(", ")} (required), passing it as model, then compare and merge the results.`
+      : enabled.includes(tag)
+      ? `The user wrote @${tag}: hand this to ${tag} with ask_${tag} this turn (required)${models.length ? `, which the app runs on ${models[0]}` : ""}, then check its result and merge it into your answer.`
       : `The user wrote @${tag}, but ${tag} is ${missing.includes(tag) ? "not installed on this Mac (the Providers page shows how to set it up)" : "turned off in config/providers.yaml"}. Tell the user, and do the work another way.`);
   }
   if (tags.has("open") && !enabled.includes("open")) {

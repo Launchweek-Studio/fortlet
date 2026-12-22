@@ -1,17 +1,20 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { and, asc, desc, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { artifacts, conversations, delegations, messages, settings, type Artifact, type Conversation, type Delegation, type Message } from "./schema";
+import { copyBeforeUpdate, keepDailyCopies } from "./chat-backups";
 import { dataDir } from "../data-dir";
 import { splitAtHandoffs } from "../handoff-marker";
+import { whoIs } from "../who-answers";
 
 // One connection for the whole server, kept across dev reloads.
 const g = globalThis as { __fortletDb?: BetterSQLite3Database };
 function open() {
   mkdirSync(dataDir(), { recursive: true });
+  try { chmodSync(dataDir(), 0o700); } catch { /* a disk without such rights */ } // it holds the chats, and a home folder can be open to the other accounts on a Mac
   // "next build" starts several programs at once, and two that create or update the database together get "database is locked".
   // So they take turns, with a lock that also ends when a program crashes.
   const turn = new Database(dataDir("opening.lock"), { timeout: 60_000 });
@@ -21,7 +24,10 @@ function open() {
     sqlite.pragma("journal_mode = WAL");
     sqlite.pragma("foreign_keys = ON");
     const db = drizzle(sqlite);
-    migrate(db, { migrationsFolder: join(process.cwd(), "drizzle") });
+    const migrationsFolder = join(process.cwd(), "drizzle");
+    copyBeforeUpdate(sqlite, migrationsFolder);
+    migrate(db, { migrationsFolder });
+    keepDailyCopies(sqlite);
     return db;
   } finally {
     turn.close();
@@ -35,9 +41,9 @@ export const getConversation = (id: string) => db.select().from(conversations).w
 export const getMessages = (conversationId: string) =>
   db.select().from(messages).where(eq(messages.conversationId, conversationId)).orderBy(asc(messages.createdAt)).all();
 
-export function createConversation(model: string) {
+export function createConversation(model: string, projectId: string | null = null) {
   const now = Date.now();
-  const row = { id: crypto.randomUUID(), title: "New chat", model, sdkSessionId: null, createdAt: now, updatedAt: now };
+  const row = { id: crypto.randomUUID(), title: "New chat", model, projectId, sdkSessionId: null, createdAt: now, updatedAt: now };
   db.insert(conversations).values(row).run();
   return row;
 }
@@ -51,7 +57,7 @@ export function deleteConversation(id: string) {
 }
 
 export function addMessage(m: Pick<Message, "conversationId" | "role" | "contentMd"> & Partial<Message>): Message {
-  const row: Message = { id: crypto.randomUUID(), tokensIn: null, tokensOut: null, costUsd: null, attachmentsJson: null, createdAt: Date.now(), ...m };
+  const row: Message = { id: crypto.randomUUID(), model: null, tokensIn: null, tokensOut: null, costUsd: null, attachmentsJson: null, createdAt: Date.now(), ...m };
   db.transaction((tx) => {
     tx.insert(messages).values(row).run();
     // A saved answer replaces the copy kept while it was being written, in one step, so it can never show twice.
@@ -60,13 +66,16 @@ export function addMessage(m: Pick<Message, "conversationId" | "role" | "content
   return row;
 }
 
+export function setMessageModel(id: string, model: string) {
+  db.update(messages).set({ model }).where(eq(messages.id, id)).run();
+}
 export function addCost(messageId: string, usd: number) {
   db.update(messages).set({ costUsd: sql`coalesce(${messages.costUsd}, 0) + ${usd}` }).where(eq(messages.id, messageId)).run();
 }
 
 // --- handoffs (delegations) and the files they produce (artifacts)
 
-export function addDelegation(d: Pick<Delegation, "id" | "conversationId" | "provider" | "mode" | "brief">): Delegation {
+export function addDelegation(d: Pick<Delegation, "id" | "conversationId" | "provider" | "mode" | "brief"> & Partial<Pick<Delegation, "model">>): Delegation {
   const row: Delegation = {
     messageId: null, accessPath: null, model: null, status: "queued", resultText: null, truncated: null, error: null, quotaHit: null,
     needsLogin: null, costUsd: null, costEstimated: null, citationsJson: null, note: null, createdAt: Date.now(), startedAt: null, finishedAt: null, ...d,
@@ -92,13 +101,14 @@ export const getArtifacts = (conversationId: string) => db.select().from(artifac
 // What a closed or crashed app left behind: a half-written answer, and handoffs still marked as waiting or working.
 // Nothing is running them any more, so the answer is kept as far as it got and the handoffs are closed.
 export const CUT_OFF = "*This answer was cut off before it was finished.*";
+// shortcut: the half answer gets the name of the model that was asked, also when a safety stop had already brought in another one. Save the writer with the draft if that ever matters.
 export function closeAbandonedWork(conversationId: string) {
   const draft = getConversation(conversationId)?.draftMd?.trim() ?? "";
   if (draft) {
     const placed = splitAtHandoffs(draft).flatMap((part) => ("cardId" in part ? [part.cardId] : []));
     const openCode = (draft.match(/^```/gm) ?? []).length % 2 ? "```" : ""; // cut off inside a code block: close it, or the note below would land in it
     const contentMd = `${[draft, openCode].filter(Boolean).join("\n")}\n\n${CUT_OFF}`;
-    attachDelegationsToMessage(placed, addMessage({ conversationId, role: "assistant", contentMd }).id);
+    attachDelegationsToMessage(placed, addMessage({ conversationId, role: "assistant", contentMd, model: getMessages(conversationId).findLast((m) => m.role === "user")?.model }).id);
   }
   db.update(delegations).set({ status: "cancelled", error: "Fortlet was restarted before this finished.", finishedAt: Date.now() })
     .where(and(eq(delegations.conversationId, conversationId), inArray(delegations.status, ["queued", "running", "needs_approval"]))).run();
@@ -162,7 +172,7 @@ export const chatSpend = (conversationId: string) => claudeSpendSince(0, convers
 // --- numbers for the Usage page
 
 export function usageSince(since: number) {
-  const answers = db.select({ count: sql<number>`count(*)` }).from(messages).where(and(eq(messages.role, "assistant"), gte(messages.createdAt, since))).get()!.count;
+  const answers = db.select({ count: sql<number>`count(*)` }).from(messages).where(and(eq(messages.role, "assistant"), gte(messages.createdAt, since), or(isNull(messages.model), like(messages.model, "claude%")))).get()!.count; // Claude's own: the others run on a plan
   const handoffs = db.select({
     provider: delegations.provider,
     total: sql<number>`count(*)`,
@@ -175,4 +185,41 @@ export function usageSince(since: number) {
   const quotaEvents = db.select({ provider: delegations.provider, at: delegations.finishedAt, error: delegations.error }).from(delegations)
     .where(and(eq(delegations.quotaHit, true), gte(ranAt, since))).orderBy(desc(delegations.finishedAt)).limit(20).all();
   return { answers, handoffs, quotaEvents };
+}
+
+// The history at the top of the Usage page: what was done on each day, and which chats used the most. Days are this Mac's own, not UTC.
+// A handoff counts once it ran, so a denied one does not. "council" rows are only the approval step.
+export function usageHistory(from: number, to: number) {
+  const answered = and(gte(messages.createdAt, from), lt(messages.createdAt, to));
+  const ran = and(gte(delegations.startedAt, from), lt(delegations.startedAt, to), ne(delegations.provider, "council"));
+  const answerDay = sql<string>`date(${messages.createdAt} / 1000, 'unixepoch', 'localtime')`;
+  const handoffDay = sql<string>`date(${delegations.startedAt} / 1000, 'unixepoch', 'localtime')`;
+  const count = sql<number>`count(*)`;
+  const answers = db.select({ day: answerDay, key: messages.model, count }).from(messages).where(and(answered, eq(messages.role, "assistant"))).groupBy(answerDay, messages.model).all();
+  const handoffs = db.select({ day: handoffDay, key: delegations.provider, count }).from(delegations).where(ran).groupBy(handoffDay, delegations.provider).all();
+
+  // The user's own messages are read too: an answer stopped before its first word has its cost there.
+  const spent = db.select({
+    id: conversations.id, title: conversations.title,
+    answers: sql<number>`sum(${messages.role} = 'assistant')`,
+    tokens: sql<number>`coalesce(sum(${messages.tokensIn} + ${messages.tokensOut}), 0)`,
+    paid: sql<number>`coalesce(sum(${messages.costUsd}), 0)`,
+  }).from(messages).innerJoin(conversations, eq(conversations.id, messages.conversationId)).where(answered).groupBy(conversations.id).all();
+  const handedOff = db.select({
+    id: conversations.id, title: conversations.title, handoffs: count,
+    // Not Claude's council seat: what it costs is already on the message.
+    paid: sql<number>`coalesce(sum(case when ${delegations.accessPath} = 'api' and ${delegations.provider} != 'claude' then ${delegations.costUsd} end), 0)`,
+  }).from(delegations).innerJoin(conversations, eq(conversations.id, delegations.conversationId)).where(ran).groupBy(conversations.id).all();
+  const chats = new Map(spent.map((c) => [c.id, { ...c, handoffs: 0 }]));
+  for (const h of handedOff) {
+    const c = chats.get(h.id) ?? { id: h.id, title: h.title, answers: 0, tokens: 0, paid: 0, handoffs: 0 };
+    chats.set(h.id, { ...c, handoffs: h.handoffs, paid: c.paid + h.paid });
+  }
+  const topChats = [...chats.values()].filter((c) => c.answers + c.handoffs + c.paid > 0)
+    .sort((a, b) => b.tokens - a.tokens || b.answers + b.handoffs - (a.answers + a.handoffs)).slice(0, 10);
+
+  const first = db.select({ at: sql<number | null>`min(${messages.createdAt})` }).from(messages).get()?.at ?? null;
+  // ChatGPT's and Gemini's own answers count with their handoffs. "claude" is its council seat, so its answers have a name of their own.
+  const byClaude = (a: { key: string | null }) => whoIs(a.key) === "claude";
+  return { work: [...answers.map((a) => ({ ...a, key: byClaude(a) ? "answers" : whoIs(a.key) })), ...handoffs], models: answers.filter(byClaude), topChats, hasEarlier: first != null && first < from };
 }

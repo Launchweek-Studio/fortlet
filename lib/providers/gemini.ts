@@ -1,6 +1,8 @@
-import { copyFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { collectImages, failure, scratchDir } from "./artifacts";
+import { collectImages, failure } from "./artifacts";
+import { agyFence, limitsProblem, scratchDir } from "./file-fence";
 import { pageDate, parseCitations } from "./read-results";
 import { classifyFailure, runCli, runSubprocess, withLimit } from "./run-subprocess";
 import type { DelegateRequest, DelegateResult } from "./types";
@@ -11,6 +13,10 @@ const LOGIN_FIX = "agy login";
 // The brief asks for at most this many searches, and the run is stopped if it goes far past that.
 const SEARCHES_ASKED = 8;
 const SEARCHES_HARD_STOP = 16;
+// Its tool can keep trying to connect forever. A main answer is stopped when it says and does nothing for this long.
+const QUIET_MS = 3 * 60_000;
+// Its program ends the whole job when it tries another place, so it has to know beforehand.
+const ONLY_THIS_FOLDER = "\n\n(You can open only the files in the current folder. Do not try any other place on this Mac: that ends the job without an answer.)";
 const GOOGLE_REDIRECT = /https:\/\/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\/[\w\-=%.~]+/g;
 
 // Gemini gives its sources as temporary Google redirect links. Swap each for the real page address, so links keep working and show where they go.
@@ -50,9 +56,11 @@ export async function fillDates(text: string): Promise<string> {
 }
 
 // Gemini through the official Antigravity CLI in headless mode, on the user's Google plan.
-// Flags verified against `agy --help` (agy 1.6.0). Plain spawn returns output fine, so no pseudo-terminal.
+// Flags verified against `agy --help` (agy 1.6.2). What it can reach on this Mac: file-fence.ts. Plain spawn returns output fine, so no pseudo-terminal.
 export async function askGemini(req: DelegateRequest): Promise<DelegateResult> {
   const started = Date.now();
+  const off = await limitsProblem("agy");
+  if (off) return { provider: "gemini", ok: false, text: "", images: [], citations: [], durationMs: Date.now() - started, path: "plan", error: `${off.problem}. Fix: ${off.fix}` };
   const dir = scratchDir(req.taskId);
 
   const fileNames: string[] = [];
@@ -62,7 +70,7 @@ export async function askGemini(req: DelegateRequest): Promise<DelegateResult> {
   }
 
   const today = new Date().toISOString().slice(0, 10);
-  const prompt = {
+  const prompt = (req.mainAnswer ? req.brief : {
     research:
       `Research the task below with web search. Use at most ${SEARCHES_ASKED} searches in total, then stop searching and write the answer from what you found. ` +
       `Do not open a browser, do not ask questions, do not create or modify files.\n` +
@@ -72,30 +80,41 @@ export async function askGemini(req: DelegateRequest): Promise<DelegateResult> {
       `Read ${fileNames.length ? `these files in the current folder: ${fileNames.map((f) => `./${f}`).join(", ")}` : "the material in the task"} carefully, then do the task. Do not modify files.\n\nTask: ${req.brief}`,
     image:
       `Generate the image described below with your image generation tool. Do not write code to draw it. ` +
-      `Save the final image as a PNG file in ./out/ inside the current working directory (create the folder). When done, reply with one short line describing what you made.\n\nImage brief: ${req.brief}`,
-  }[req.mode] ?? `Answer the task below directly. Do not create or modify files.\n\nTask: ${req.brief}`;
+      `You cannot run commands here, and the image does not have to be copied or moved: it is picked up from where your tool saves it. Make it once. When done, reply with one short line describing what you made.\n\nImage brief: ${req.brief}`,
+  }[req.mode] ?? `Answer the task below directly. Do not create or modify files.\n\nTask: ${req.brief}`) + ONLY_THIS_FOLDER;
 
-  let answer = "", finished = "", searches = 0;
-  const runaway = new AbortController();
+  let answer = "", live = "", finished = "", refused = false, searches = 0;
+  const conversations = new Set<string>(); // this one, and those of the helpers it starts: it hands a picture to a helper
+  const runaway = new AbortController(), quiet = new AbortController();
+  let silence: NodeJS.Timeout | undefined;
+  const heard = () => { clearTimeout(silence); if (req.mainAnswer) silence = setTimeout(() => quiet.abort(), QUIET_MS); };
   const r = await withLimit("gemini", 1, async () => {
     req.onRunning?.();
     const status = await runSubprocess({ cmd: "agy", args: ["login", "--status"], timeoutMs: 15_000 });
     if (!status.missing && status.code !== 0) return { ...status, needsLogin: true, quotaHit: false, cancelled: false };
+    heard();
     return runCli({
       taskId: req.taskId,
+      once: req.mainAnswer,
       cmd: "agy",
-      args: ["-p", prompt, "--print-timeout", `${Math.ceil(req.timeoutMs / 60_000)}m`, "--sandbox", "--add-dir", dir, "--output-format", "stream-json"],
+      args: ["-p", prompt, "--print-timeout", `${Math.ceil(req.timeoutMs / 60_000)}m`, ...agyFence(dir), "--output-format", "stream-json", ...(req.model ? ["--model", req.model] : [])],
       cwd: dir,
       timeoutMs: req.timeoutMs + 15_000, // let agy's own time limit fire first
-      signal: AbortSignal.any([req.signal, runaway.signal]),
+      signal: AbortSignal.any([req.signal, runaway.signal, quiet.signal]),
       // One JSON event per line: each tool step as it starts, and the final answer in a "result" event.
       onLine: (line) => {
         try {
           const event = JSON.parse(line);
           const step = event.step_update;
+          if (step || event.event === "result") heard();
+          for (const [, id] of line.matchAll(/"conversation_id"\s*:\s*"([\w-]+)"/g)) conversations.add(id);
           if (event.event === "result") {
             answer = String(event.result?.response ?? "");
             finished = String(event.result?.status ?? "");
+            refused = Boolean(event.result?.denied_actions?.length);
+          } else if (step?.step_type === "agent_response" && step.text_delta) {
+            live += step.text_delta;
+            req.onText?.(step.text_delta);
           } else if (step?.step_type === "tool" && step.state === "ACTIVE") {
             if (step.tool_name !== "search_web") return req.onProgress?.(`Using ${String(step.tool_name).replaceAll("_", " ")}…`);
             searches++;
@@ -105,8 +124,14 @@ export async function askGemini(req: DelegateRequest): Promise<DelegateResult> {
         } catch { /* not a JSON line */ }
       },
     });
-  });
+  }).finally(() => clearTimeout(silence));
 
+  if (quiet.signal.aborted && !req.signal.aborted) {
+    return {
+      provider: "gemini", ok: false, text: "", images: [], citations: [], durationMs: Date.now() - started, path: "plan",
+      error: "Gemini did nothing for 3 minutes, so it was stopped. Its tool was probably still trying to connect. Check your internet connection, then send the message again.",
+    };
+  }
   if (runaway.signal.aborted && !req.signal.aborted) {
     return {
       provider: "gemini", ok: false, text: "", images: [], citations: [], durationMs: Date.now() - started, path: "plan",
@@ -118,8 +143,20 @@ export async function askGemini(req: DelegateRequest): Promise<DelegateResult> {
   const failed = failure("gemini", NAME, LOGIN_FIX, errored ? { ...r, code: 1, ...classifyFailure(`${r.stderr}\n${r.stdout.slice(-2000)}`) } : r, started);
   if (failed) return failed;
 
-  let text = await realLinks(answer.trim());
+  if (refused && !answer.trim()) {
+    return {
+      provider: "gemini", ok: false, text: "", images: [], citations: [], durationMs: Date.now() - started, path: "plan",
+      error: "Gemini tried to open something that Fortlet does not let it reach, and its program then ended the job without an answer. If it needs a file, attach that file. Otherwise try again.",
+    };
+  }
+
+  let text = await realLinks((answer.trim() || (req.mainAnswer ? live : "")).trim());
   if (req.mode === "research") text = await fillDates(text);
+  if (req.mode === "image") for (const conversation of conversations) {
+    // Its image tool saves in Gemini's own folder for a conversation, and without commands Gemini cannot copy the picture here.
+    const made = join(homedir(), ".gemini", "antigravity-cli", "brain", conversation);
+    if (existsSync(made)) cpSync(made, join(dir, "made", conversation), { recursive: true, filter: (path) => !basename(path).startsWith(".") });
+  }
   const images = req.mode === "image" ? collectImages(dir, req.conversationId, req.taskId, new Set(fileNames)) : [];
   const base = { provider: "gemini" as const, text, images, citations: req.mode === "research" ? parseCitations(text) : [], durationMs: Date.now() - started, path: "plan" as const };
   if (req.mode === "image" && images.length === 0) return { ...base, ok: false, error: "Gemini finished but did not save an image." };

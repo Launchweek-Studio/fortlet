@@ -12,6 +12,9 @@ export interface DelegateRequest {
   mode: string; // provider-specific
   files?: string[]; // absolute paths inside data/uploads or data/artifacts
   options?: Record<string, unknown>;
+  mainAnswer?: boolean; // ChatGPT and Gemini: this is an answer in a chat, not a handoff. The brief is then the whole prompt, and it gets one try only
+  onText?: (delta: string) => void; // Gemini, for a main answer: its words as they arrive
+  model?: string; // ChatGPT and Gemini: the model picked with @teammate:name. Without one the tool uses its own default
   timeoutMs: number;
   signal: AbortSignal;
   onProgress?: (line: string) => void;
@@ -36,7 +39,7 @@ export interface DelegateResult {
 }
 
 // `open` is long because a big model on this Mac can take minutes to load, read and write.
-export const TIMEOUTS = { text: 180_000, image: 300_000, research: 600_000, open: 900_000 };
+export const TIMEOUTS = { text: 180_000, answer: 600_000 /* a main answer in a chat */, image: 300_000, research: 600_000, open: 900_000 };
 
 // The memory safeguard stops a model on this Mac when less than this much memory (in percent) has been free for this many seconds.
 // On a 36 GB Mac, Qwen3.8 27B went down to 9% and still answered well, so only the strictest level may stop that.

@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { getSetting } from "@/lib/db/queries";
-import { DEFAULT_MODEL, MODEL_IDS, type ModelId } from "@/lib/models";
+import { currentModel, DEFAULT_MODEL, MODEL_IDS, type ModelId } from "@/lib/models";
 import { MEMORY_GUARDS, type MemoryGuard } from "@/lib/providers/types";
 
 // Every setting is read the same way: a value saved in the app wins, then .env.local, then the default.
@@ -29,7 +29,7 @@ export const openCap = () => amount(read("open_monthly_cap_usd"), 5); // only fo
 export const GUARD_LEVELS = Object.keys(MEMORY_GUARDS) as [MemoryGuard, ...MemoryGuard[]];
 export const memoryGuard = (): MemoryGuard => GUARD_LEVELS.find((g) => g === read("open_memory_guard")) ?? "medium"; // only for a model on this Mac
 export const savedDefaultModel = (): ModelId => {
-  const model = read("default_model") as ModelId;
+  const model = currentModel(read("default_model")) as ModelId;
   return MODEL_IDS.includes(model) ? model : DEFAULT_MODEL;
 };
 export const vaultPath = () => {

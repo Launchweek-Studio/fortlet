@@ -2,12 +2,15 @@
 
 import { rmSync } from "node:fs";
 import { revalidatePath } from "next/cache";
+import { effectiveDefaultModel } from "@/lib/budget/caps";
 import { dataDir } from "@/lib/data-dir";
-import { chatSpend, deleteConversation, getConversation, getDelegation, getHandoffCard, updateConversation, updateDelegation } from "@/lib/db/queries";
+import { chatSpend, deleteConversation, getConversation, getDelegation, getDelegations, getHandoffCard, getMessages, updateConversation, updateDelegation } from "@/lib/db/queries";
 import { exportToObsidian } from "@/lib/export/obsidian";
-import { announceMark, markSeen, stopTurn } from "@/lib/orchestrator/agent";
+import { announceMark, isActive, markSeen, stopTurn } from "@/lib/orchestrator/agent";
 import { answerApproval, cancelHandoff as cancelRunningHandoff } from "@/lib/orchestrator/tools";
 import { conversationView } from "@/lib/orchestrator/view";
+import { createProject, getProject, newProjectChat, projectChats, removeProject, updateProject } from "@/lib/projects";
+import { tidyJob } from "@/lib/providers/file-fence";
 
 export async function renameConversation(id: string, title: string) {
   updateConversation(String(id), { title: String(title).trim().slice(0, 120) || "New chat" });
@@ -24,9 +27,11 @@ export async function removeConversation(id: string) {
   // Only a saved conversation's own id may name the folders that are deleted with it.
   if (!conversation || !/^[0-9a-f-]{36}$/.test(conversation.id)) return;
   stopTurn(conversation.id);
+  const jobs = [...getDelegations(conversation.id), ...getMessages(conversation.id)].map((row) => row.id); // a handoff's own, or the message that ChatGPT or Gemini answered
   deleteConversation(conversation.id);
   announceMark(conversation.id); // a deleted chat no longer needs the user
   for (const folder of ["artifacts", "claude", "scratch", "uploads"]) rmSync(dataDir(folder, conversation.id), { recursive: true, force: true, maxRetries: 5 }); // again when Claude's program saves something at that very moment
+  for (const id of jobs) tidyJob(id, false);
   revalidatePath("/", "layout");
 }
 
@@ -62,4 +67,50 @@ export async function answerHandoffApproval(id: string, approve: boolean) {
 // The Cancel button on a handoff card.
 export async function cancelHandoff(id: string) {
   cancelRunningHandoff(String(id));
+}
+
+// What the user picked on a card with Claude's own questions: one line of text for each question.
+export async function answerQuestions(id: string, answers: Record<string, string>) {
+  const card = getDelegation(String(id));
+  if (card?.provider !== "question" || card.status !== "needs_approval") return getHandoffCard(String(id)) ?? null;
+  updateDelegation(card.id, { resultText: JSON.stringify(Object.fromEntries(Object.entries(answers).map(([question, answer]) => [question, String(answer).slice(0, 5000)]))) });
+  return answerHandoffApproval(card.id, true);
+}
+
+// --- projects
+
+// Makes the folder and a first chat in it.
+export async function newProject(name: string): Promise<{ chat: string } | { error: string }> {
+  try {
+    const chat = newProjectChat(createProject(String(name)).id, effectiveDefaultModel());
+    revalidatePath("/", "layout");
+    return { chat };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export async function newChatInProject(projectId: string): Promise<string | null> {
+  const chat = getProject(String(projectId)) ? newProjectChat(String(projectId), effectiveDefaultModel()) : null;
+  revalidatePath("/", "layout");
+  return chat;
+}
+
+export async function setFreedom(projectId: string, freedom: "free" | "ask") {
+  updateProject(String(projectId), { freedom: freedom === "free" ? "free" : "ask" });
+  revalidatePath("/", "layout");
+}
+
+export async function forgetWebsites(projectId: string) {
+  updateProject(String(projectId), { sitesJson: "[]" });
+  revalidatePath("/", "layout");
+}
+
+// Returns why it cannot be removed now, or null when it is gone from Fortlet. The files always stay.
+export async function forgetProject(projectId: string): Promise<string | null> {
+  const id = String(projectId);
+  if (projectChats(id).some(isActive)) return "Claude is working in this project. Wait until it is done, or stop it first.";
+  if (getProject(id)) await removeProject(id);
+  revalidatePath("/", "layout");
+  return null;
 }

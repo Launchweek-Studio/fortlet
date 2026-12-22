@@ -25,3 +25,9 @@ test.each([
   const card = { id: "1", provider: "open", mode: "text_job", status: "done", model: "acme/river-8b", accessPath: "api", costUsd, costEstimated, brief: "Hi", imageIds: [], citations: [], createdAt: 1, startedAt: 1, finishedAt: 2 };
   expect(renderToStaticMarkup(createElement(HandoffCardView, { card: card as unknown as HandoffCard }))).toContain(words);
 });
+
+test("a card that waits for the user's OK in a project shows all of it, with nothing to scroll in a box", () => {
+  const card = { id: "1", provider: "project", mode: "command", status: "needs_approval", brief: "line\n".repeat(60), note: "OK?", imageIds: [], citations: [], createdAt: 1 };
+  const box = /<pre[^>]*>/.exec(renderToStaticMarkup(createElement(HandoffCardView, { card: card as unknown as HandoffCard })))![0];
+  expect(box).not.toMatch(/max-h|overflow/);
+});

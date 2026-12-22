@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
 
@@ -6,6 +7,7 @@ import { defineConfig } from "@playwright/test";
 const PORT = 3199;
 export const PRETEND_OLLAMA_PORT = 3198;
 const here = process.cwd();
+export const PRACTICE_PROJECTS = join(tmpdir(), "fortlet-smoke-projects"); // not in here: Fortlet refuses a project inside its own folder
 
 export default defineConfig({
   testDir: "tests/smoke",
@@ -20,6 +22,7 @@ export default defineConfig({
     reuseExistingServer: false,
     env: {
       FORTLET_DATA_DIR: join(here, "data", "smoke-test"),
+      FORTLET_PROJECTS_DIR: PRACTICE_PROJECTS,
       // The app reads the real .env.local, so what could reach a real service is blanked here. Nothing answers at this
       // address, except while a test runs a pretend Ollama there.
       HF_TOKEN: "",

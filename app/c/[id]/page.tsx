@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { Chat } from "@/components/chat";
 import { banners } from "@/lib/budget/caps";
 import { getConversation } from "@/lib/db/queries";
-import { activeOpenModel } from "@/lib/orchestrator/prompt";
+import { activeOpenModel, modelChoices } from "@/lib/orchestrator/prompt";
 import { chatModel, conversationView } from "@/lib/orchestrator/view";
 
 export default async function ConversationPage({ params }: PageProps<"/c/[id]">) {
@@ -10,5 +10,5 @@ export default async function ConversationPage({ params }: PageProps<"/c/[id]">)
   const conversation = getConversation(id);
   if (!conversation) notFound();
   const view = conversationView(id);
-  return <Chat key={id} conversationId={id} initialModel={chatModel(conversation)} initialMessages={view.messages} initialCards={view.cards} initialError={view.error} banners={banners()} openModelOn={!!activeOpenModel()} />;
+  return <Chat key={id} conversationId={id} initialModel={chatModel(conversation)} initialMessages={view.messages} initialCards={view.cards} initialSteps={view.steps} initialError={view.error} initialCarryOn={view.carryOn} banners={banners()} openModelOn={!!activeOpenModel()} modelChoices={modelChoices()} />;
 }

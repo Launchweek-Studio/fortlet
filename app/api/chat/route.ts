@@ -1,16 +1,21 @@
 import { z } from "zod";
 import { effectiveDefaultModel } from "@/lib/budget/caps";
-import { createConversation, deleteConversation, getConversation, updateConversation } from "@/lib/db/queries";
-import { MODEL_IDS } from "@/lib/models";
+import { createConversation, deleteConversation, getConversation, getMessages, updateConversation } from "@/lib/db/queries";
+import { pickedModels } from "@/lib/mentions";
+import { currentModel, MODEL_IDS } from "@/lib/models";
 import { isActive, newAnswerProblem, startTurn, stopTurn } from "@/lib/orchestrator/agent";
-import { providersProblem } from "@/lib/orchestrator/prompt";
-import { saveUploads, uploadProblem } from "@/lib/uploads";
+import { modelChoices, providersProblem } from "@/lib/orchestrator/prompt";
+import { chatModel } from "@/lib/orchestrator/view";
+import { saveUploads, uploadProblem, uploadsOf } from "@/lib/uploads";
+import { canBePicked, NAMES, needsOk, ONLY_CLAUDE_BUILDS, whoAnswers, whoIs } from "@/lib/who-answers";
 
 const Body = z.object({
   conversationId: z.string().optional(),
   messageId: z.uuid().optional(), // the page names its own message, so it recognises it when the answer starts
   text: z.string().trim().max(200_000),
-  model: z.enum(MODEL_IDS).optional(),
+  model: z.string().max(200).optional(), // the choice in the menu at the top of the chat
+  agreed: z.string().optional(), // the AI that the user just said may get the text of this chat
+  carryOn: z.boolean().optional(), // no new message: `model` answers the last one, which Claude could not finish
 });
 const problem = (error: string, status = 400) => Response.json({ error }, { status });
 
@@ -21,23 +26,45 @@ export async function POST(req: Request) {
   if ((req.headers.get("content-type") ?? "").includes("multipart/form-data")) {
     const form = await req.formData().catch(() => null);
     if (!form) return problem("The message did not arrive whole. If you attached large files, try fewer or smaller ones.");
-    fields = { conversationId: form.get("conversationId") || undefined, messageId: form.get("messageId") || undefined, text: form.get("text") ?? "", model: form.get("model") || undefined };
+    fields = { conversationId: form.get("conversationId") || undefined, messageId: form.get("messageId") || undefined, text: form.get("text") ?? "", model: form.get("model") || undefined, agreed: form.get("agreed") || undefined };
     files = form.getAll("files").filter((f): f is File => f instanceof File && f.size > 0);
   } else fields = await req.json().catch(() => null);
 
   const parsed = Body.safeParse(fields);
-  if (!parsed.success || (!parsed.data.text && files.length === 0)) return problem("Bad request");
-  const { conversationId, messageId, text, model } = parsed.data;
-  const blocked = newAnswerProblem() ?? uploadProblem(files);
-  if (blocked) return problem(blocked);
+  if (!parsed.success || (!parsed.data.text && files.length === 0 && !parsed.data.carryOn)) return problem("Bad request");
+  const { conversationId, messageId, text, agreed, carryOn } = parsed.data;
+  const model = parsed.data.model && currentModel(parsed.data.model); // a page from before an update can still name an earlier one
   const mistake = providersProblem();
   if (mistake) return problem(`Not sent. config/providers.yaml has a mistake: ${mistake}. Fix it in Settings, then send again.`);
 
-  const conversation = conversationId ? getConversation(conversationId) : createConversation(model ?? effectiveDefaultModel());
-  if (!conversation) return problem("Conversation not found", 404);
-  if (isActive(conversation.id)) return problem("Still answering the last message", 409);
+  const lists = modelChoices();
+  if (model && !canBePicked(model, lists)) return problem("Not sent. That model cannot be picked any more. Pick another one at the top of the chat.");
+  const { unknown } = pickedModels(text, lists); // never quietly run another model than the one asked for
+  if (unknown.length) return problem(`Not sent. There is no model called ${unknown.join(" or ")}. Type @ to see the ones you can pick (the list is in config/providers.yaml). Only ChatGPT and Gemini have a choice, and only once they are installed on this Mac.`);
+
+  const existing = conversationId ? getConversation(conversationId) : undefined;
+  if (conversationId && !existing) return problem("Conversation not found", 404);
+  if (existing && isActive(existing.id)) return problem("Still answering the last message", 409);
+  const earlier = existing ? getMessages(existing.id) : [], question = carryOn ? earlier.findLast((m) => m.role === "user") : undefined;
+  if (carryOn && (!question || !model || whoIs(model) === "claude")) return problem("There is nothing to carry on with here. Send your message again.");
+  const choice = model ?? (existing ? chatModel(existing) : effectiveDefaultModel());
+  const answers = carryOn ? { model: choice } : whoAnswers(text, choice, lists);
+  if ("problem" in answers) return problem(answers.problem);
+  // "@claude" in a chat of another AI: the Claude that was here last, or the one new chats start on.
+  const lastClaude = earlier.map((m) => currentModel(m.model ?? "")).findLast((id) => (MODEL_IDS as string[]).includes(id));
+  const by = answers.model === "claude" ? lastClaude ?? effectiveDefaultModel() : answers.model, who = whoIs(by);
+  if (existing?.projectId && who !== "claude") return problem(ONLY_CLAUDE_BUILDS);
+  const blocked = (who === "claude" ? newAnswerProblem() : null) ?? uploadProblem(files);
+  if (blocked) return problem(blocked);
+  // The page asks this before it sends. This is for a page that did not know the chat had changed.
+  if (agreed !== who && needsOk(who, earlier)) return problem(`Not sent yet. ${NAMES[who]} would get the text of this chat, and you have not said yes to that. Send it again to answer that question.`, 409);
+
+  const conversation = existing ?? createConversation(choice);
   if (model && model !== conversation.model) updateConversation(conversation.id, { model });
-  try { startTurn(conversation.id, text, await saveUploads(conversation.id, files), messageId); } catch (e) {
+  try {
+    if (question) startTurn(conversation.id, question.contentMd, uploadsOf(question.attachmentsJson), question.id, { model: by, carryOn });
+    else startTurn(conversation.id, text, await saveUploads(conversation.id, files), messageId, { model: by });
+  } catch (e) {
     if (!conversationId) deleteConversation(conversation.id); // do not leave an empty chat behind
     return problem(e instanceof Error ? e.message : "Could not send the message.");
   }

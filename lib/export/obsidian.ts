@@ -4,6 +4,7 @@ import { getArtifacts, getConversation, getDelegations, getMessages } from "@/li
 import type { Artifact, Delegation } from "@/lib/db/schema";
 import { splitAtHandoffs } from "@/lib/handoff-marker";
 import { vaultPath } from "@/lib/settings";
+import { whoIs } from "@/lib/who-answers";
 
 // The folder inside the vault.
 export const VAULT_FOLDER = "Fortlet";
@@ -61,18 +62,22 @@ const localDay = (ms: number) => {
 // Builds the note text. `embed` is called for every picture and returns the file name to embed.
 export function buildNote(
   conversation: { title: string; createdAt: number },
-  messages: { role: string; contentMd: string; attachmentsJson: string | null }[],
+  messages: { role: string; contentMd: string; attachmentsJson: string | null; model?: string | null }[],
   handoffs: Delegation[],
   files: Artifact[],
   embed: (file: Artifact) => string,
 ): string {
-  const real = handoffs.filter((h) => h.provider !== "council"); // "council" rows are only the approval step
+  const real = handoffs.filter((h) => h.provider !== "council" && h.provider !== "project"); // these rows are only the approval step
   const byId = new Map(real.map((h) => [h.id, h]));
   const pictures = (handoffId: string) => files.filter((f) => f.delegationId === handoffId && f.kind === "image").map((f) => `![[${embed(f)}]]`);
 
   // One collapsed callout per handoff: who, what was asked, what came back.
   // Its pictures go right after it, not inside, so they show without opening the callout.
   const callout = (h: Delegation) => {
+    if (h.provider === "question") {
+      const answers = JSON.parse(h.resultText ?? "{}") as Record<string, string>;
+      return (JSON.parse(h.brief) as { question: string }[]).map((q) => `**${q.question}** ${answers[q.question] ?? "(skipped)"}`).join("\n\n");
+    }
     const lines = [`> [!info]- ${NAMES[h.provider] ?? h.provider} ${MODES[h.mode] ?? h.mode}`, ...(h.model ? [`> **Model:** ${h.model.replace(/\s+/g, " ")}${h.accessPath === "local" ? ", on this Mac" : h.accessPath === "api" ? ", on Hugging Face's servers" : ""}`, ">"] : []), "> **Brief**", quote(h.brief)];
     if (h.status !== "done") lines.push(">", `> **Status:** ${h.status}${h.error ? `. ${h.error.replace(/\n/g, " ")}` : ""}`);
     if (h.resultText) lines.push(">", "> **Result**", quote(withoutLocalLinks(h.resultText)));
@@ -92,7 +97,7 @@ export function buildNote(
       const h = byId.get(part.cardId);
       return h ? callout(h) : "";
     });
-    return ["## Claude", ...parts].filter(Boolean).join("\n\n");
+    return [`## ${NAMES[whoIs(m.model)]}`, ...parts].filter(Boolean).join("\n\n");
   });
 
   const sources = new Map<string, string>();
@@ -101,13 +106,13 @@ export function buildNote(
       if (!sources.has(s.url)) sources.set(s.url, `- [${(s.title || s.url).replace(/[[\]]/g, "")}](${s.url})${s.date ? ` (${s.date})` : ""}`);
     }
   }
-  const providers = ["claude", ...new Set(real.map((h) => h.provider).filter((p) => p !== "claude"))];
+  const providers = new Set([...messages.map((m) => whoIs(m.model)), ...real.map((h) => h.provider)]);
   return [
     "---",
     `title: ${JSON.stringify(conversation.title)}`,
     `date: ${localDay(conversation.createdAt)}`,
     "providers:",
-    ...providers.map((p) => `  - ${p}`),
+    ...[...providers].map((p) => `  - ${p}`),
     "tags:",
     "  - fortlet",
     "---",

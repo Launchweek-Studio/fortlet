@@ -14,8 +14,9 @@ export function childEnv(extra: Record<string, string> = {}): Record<string, str
   return { ...env, ...extra };
 }
 
-// Is this command on this Mac? Only looks for the file and never starts it, so it can be asked before every answer.
-export const onPath = (cmd: string, alsoIn: string[] = []) => [...(process.env.PATH ?? "").split(":"), ...alsoIn].some((dir) => dir && existsSync(join(dir, cmd)));
+// Where this command is on this Mac, or undefined. Only looks for the file and never starts it, so it can be asked before every answer.
+export const findProgram = (cmd: string, alsoIn: string[] = []) => [...(process.env.PATH ?? "").split(":"), ...alsoIn].filter(Boolean).map((dir) => join(dir, cmd)).find((path) => existsSync(path));
+export const onPath = (cmd: string, alsoIn?: string[]) => !!findProgram(cmd, alsoIn);
 
 export interface RunResult {
   code: number | null;
@@ -76,13 +77,16 @@ const GAVE_UP = /deadline.?exceeded|print timeout|timed out/i;
 const RETRY_ONLY_IF_FASTER_THAN_MS = 60_000;
 const LOGIN = /not (logged|signed) in|(log|sign) ?in (required|again)|please (log|sign) in|unauthori[sz]ed|\b401\b|authentication (failed|required)|(token|session|credentials) (has )?expired/i;
 
-export interface CliResult extends RunResult { quotaHit: boolean; needsLogin: boolean; cancelled: boolean; quotaNote?: string }
+// No credit left is not the same as a limit: waiting does not help. An offer to buy credits next to a reached limit is not this.
+const NO_CREDIT = /out of credits|no credits? (left|remaining)|insufficient[_ ](credits?|balance|funds|quota)|credit balance is too low|billing details|payment required|\b402\b/i;
+
+export interface CliResult extends RunResult { quotaHit: boolean; needsLogin: boolean; cancelled: boolean; quotaNote?: string; noCredit?: boolean }
 
 // Reads a failed run's output and says what kind of failure it was.
 export function classifyFailure(output: string) {
-  const quotaHit = QUOTA.test(output);
+  const noCredit = NO_CREDIT.test(output), quotaHit = noCredit || QUOTA.test(output);
   return {
-    quotaHit,
+    quotaHit, noCredit,
     needsLogin: LOGIN.test(output),
     timedOut: !quotaHit && GAVE_UP.test(output),
     // The CLI's own words usually say when the allowance resets. Passed on to the card.
@@ -98,8 +102,8 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
 });
 
 // One provider CLI run: logged to data/logs/<taskId>.log, classified, and retried at most once
-// (after 20 s, and only after a quick failure: never on quota, sign-out, timeout, cancel, or a run that took over a minute).
-export async function runCli(o: RunOptions & { taskId: string }): Promise<CliResult> {
+// (after 20 s, and only after a quick failure: never on quota, sign-out, timeout, cancel, a run that took over a minute, or with `once`).
+export async function runCli(o: RunOptions & { taskId: string; once?: boolean }): Promise<CliResult> {
   const logDir = dataDir("logs");
   mkdirSync(logDir, { recursive: true });
   const log = (text: string) => appendFileSync(join(logDir, `${o.taskId}.log`), text);
@@ -115,7 +119,7 @@ export async function runCli(o: RunOptions & { taskId: string }): Promise<CliRes
     const kind = classifyFailure(failed ? `${r.stderr}\n${r.stdout.slice(-2000)}` : "");
     const result: CliResult = { ...r, cancelled, ...kind, timedOut: r.timedOut || kind.timedOut };
     const slow = Date.now() - began > RETRY_ONLY_IF_FASTER_THAN_MS;
-    if (!failed || attempt > 1 || cancelled || result.timedOut || r.missing || result.quotaHit || result.needsLogin || slow) return result;
+    if (!failed || o.once || attempt > 1 || cancelled || result.timedOut || r.missing || result.quotaHit || result.needsLogin || slow) return result;
     await sleep(20_000, o.signal);
     if (o.signal?.aborted) return { ...result, cancelled: true };
   }

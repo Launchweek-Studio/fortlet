@@ -1,10 +1,24 @@
 import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 // All times are milliseconds since 1970.
+
+// A folder where Claude builds an app. Fortlet never deletes the folder itself.
+export const projects = sqliteTable("projects", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  folder: text("folder").notNull().unique(), // the real path, with no links in it
+  freedom: text("freedom", { enum: ["free", "ask"] }).notNull().default("free"),
+  sitesJson: text("sites_json").notNull().default("[]"), // websites the user lets Claude reach from this project
+  leaveOutFrom: integer("leave_out_from"), // files of this many bytes or more are left out of undo: the user's answer when the folder was too big
+  undoBytes: integer("undo_bytes").notNull().default(0), // disk space the copies for undo take up
+  createdAt: integer("created_at").notNull(),
+});
+
 export const conversations = sqliteTable("conversations", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
   model: text("model").notNull(),
+  projectId: text("project_id").references(() => projects.id), // empty for an ordinary chat, which has no access to files
   sdkSessionId: text("sdk_session_id"),
   sessionCostUsd: real("session_cost_usd"), // the running total Claude last reported for that session, earlier answers included
   draftMd: text("draft_md"), // the answer being written right now, so closing the app does not lose it
@@ -18,6 +32,7 @@ export const messages = sqliteTable("messages", {
   conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
   role: text("role", { enum: ["user", "assistant"] }).notNull(),
   contentMd: text("content_md").notNull(),
+  model: text("model"), // who wrote this answer, or who the user's message was sent to: a Claude model, "chatgpt", "gemini" or "chatgpt:<model>" (lib/who-answers.ts). Empty in chats from before Fortlet 1.1: that was always Claude
   tokensIn: integer("tokens_in"),
   tokensOut: integer("tokens_out"),
   costUsd: real("cost_usd"),
@@ -32,7 +47,7 @@ export const delegations = sqliteTable("delegations", {
   provider: text("provider").notNull(),
   mode: text("mode").notNull(),
   accessPath: text("access_path"), // "plan" (a teammate's own plan), "api" (paid) or "local" (a model on this Mac)
-  model: text("model"), // the open model that did this, kept here because the choice in Settings can change
+  model: text("model"), // the open model that did this, or the one picked with @chatgpt:name or @gemini:name
   brief: text("brief").notNull(),
   status: text("status").notNull(),
   resultText: text("result_text"),
@@ -60,11 +75,29 @@ export const artifacts = sqliteTable("artifacts", {
   createdAt: integer("created_at").notNull(),
 });
 
+// What one answer, or one undo, did to a project's files: a copy of the folder before it and one after it.
+// The copies are "trees" in the project's own undo folder (lib/undo.ts).
+export const fileSteps = sqliteTable("file_steps", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  conversationId: text("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+  messageId: text("message_id").notNull(), // the user's message that was answered, or the one next to the "Undo from here" that was clicked
+  kind: text("kind", { enum: ["answer", "undo", "back"] }).notNull(),
+  before: text("before"), // empty once the copies were cleaned up
+  after: text("after"), // empty when Fortlet closed before it could make this copy
+  filesJson: text("files_json").notNull().default("[]"), // the first changed files, for the list in the chat: [{ path, change }]
+  fileCount: integer("file_count").notNull().default(0),
+  notCoveredJson: text("not_covered_json").notNull().default("[]"), // files and folders that are not in the copies, so undo leaves them alone
+  createdAt: integer("created_at").notNull(),
+});
+
 export const settings = sqliteTable("settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
 
+export type Project = typeof projects.$inferSelect;
+export type FileStep = typeof fileSteps.$inferSelect;
 export type Conversation = typeof conversations.$inferSelect;
 export type Message = typeof messages.$inferSelect;
 export type Delegation = typeof delegations.$inferSelect;

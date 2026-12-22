@@ -1,8 +1,8 @@
 // Checks that every login and tool Fortlet needs is working, with the exact fix for anything that is not.
 // Used by "npm run doctor" and by the Providers page. Nothing here touches the database.
-import { mkdirSync } from "node:fs";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { claudeEnv, claudeKeyProblem } from "../claude-key";
+import { agyFence, asOwnProject, GROK_FENCE, grokProgram, limitsProblem } from "./file-fence";
 import { hubUrl } from "./hugging-face";
 import { ollamaVersion, PlainProblem } from "./ollama";
 import { keyProblem } from "./read-results";
@@ -22,8 +22,7 @@ const fail = (name: string, detail: string, fix: string): Check => ({ name, stat
 // One folder, reused by every check run, so the CLIs never run in the project or the home folder.
 function scratch(name: string) {
   const dir = dataDir("scratch", "doctor", name);
-  mkdirSync(dir, { recursive: true });
-  return dir;
+  return asOwnProject(dir);
 }
 const sh = (cmd: string, args: string[], timeoutMs = 15_000, cwd?: string) => runSubprocess({ cmd, args, timeoutMs, cwd });
 const firstLine = (s: string) => s.trim().split("\n")[0]?.slice(0, 160) ?? "";
@@ -110,7 +109,7 @@ async function claudeCall(apiKey: string) {
 const WORDS: Record<string, string> = { authentication_failed: "Anthropic rejected it", billing_error: "the account has no credit to pay with" };
 async function checkClaude(key: KeyReader): Promise<Check[]> {
   const name = "Claude API key", apiKey = key("ANTHROPIC_API_KEY") ?? "", fix = "Make a key at https://platform.claude.com (it needs some credit too), and add ANTHROPIC_API_KEY=... to .env.local";
-  if (!apiKey) return [fail(name, "not set, and nothing works without it", fix)];
+  if (!apiKey) return [fail(name, "not set, and Claude does not work without it", fix)];
   const odd = claudeKeyProblem(apiKey);
   if (odd) return [fail(name, odd, "Paste the key again, then restart Fortlet")];
   const r = await claudeCall(apiKey);
@@ -125,6 +124,8 @@ async function checkCodex(): Promise<Check[]> {
   if (v.code !== 0) return [warn(name, "not installed (optional)", "Install it from https://developers.openai.com/codex/cli   then run: codex login")];
   const s = await sh("codex", ["login", "status"]);
   const text = s.stdout + s.stderr;
+  const off = await limitsProblem("codex");
+  if (off) return [fail(name, off.problem, off.fix)];
   if (/logged in using chatgpt/i.test(text)) return [ok(name, `${v.stdout.trim()}, signed in with ChatGPT`)];
   if (/api key/i.test(text)) return [fail(name, "signed in with an API key, which bills the API instead of your ChatGPT plan", "codex logout   then: codex login   and choose Sign in with ChatGPT")];
   return [fail(name, "not signed in", "codex login")];
@@ -135,9 +136,11 @@ async function checkAgy(): Promise<Check[]> {
   const v = await sh("agy", ["--version"]);
   if (v.code !== 0) return [warn(name, "not installed (optional)", "Install the Antigravity CLI from https://antigravity.google   then run: agy login")];
   if ((await sh("agy", ["login", "--status"])).code !== 0) return [fail(name, "not signed in", "agy login")];
+  const off = await limitsProblem("agy");
+  if (off) return [fail(name, off.problem, off.fix)];
   const usage = readAgyUsage((await sh("agy", ["usage"], 20_000)).stdout);
   const dir = scratch("agy");
-  const r = await sh("agy", ["-p", "Reply with exactly: AGY_OK", "--print-timeout", "2m", "--sandbox", "--add-dir", dir], 150_000, dir);
+  const r = await sh("agy", ["-p", "Reply with exactly: AGY_OK", "--print-timeout", "2m", ...agyFence(dir)], 150_000, dir);
   const left = usage.allowanceLeft === undefined ? "" : `, ${usage.allowanceLeft}% of the weekly allowance left${usage.allowanceResets ? ` (resets ${usage.allowanceResets.slice(0, 10)})` : ""}`;
   if (r.stdout.includes("AGY_OK")) {
     return [usage.allowanceLeft !== undefined && usage.allowanceLeft <= 20
@@ -154,19 +157,22 @@ const X_LINK = /https?:\/\/(x|twitter)\.com\/\w+\/status\/\d+/;
 async function checkGrok(key: KeyReader): Promise<Check[]> {
   const out: Check[] = [];
   let cliXSearch = false, cliNote = "the Grok CLI is not installed";
-  const v = await sh("grok", ["--version"]);
+  const v = await sh("grok", ["--version"]), off = await limitsProblem("grok");
   if (v.code !== 0) {
     out.push(warn("Grok CLI", "not installed (optional)", "Only useful if you have SuperGrok or X Premium+. Install it from https://x.ai/cli   then run: grok login"));
   } else if ((await sh("grok", ["whoami"])).code !== 0) {
     cliNote = "the Grok CLI is not signed in";
     out.push(warn("Grok CLI", "not signed in", "grok login"));
+  } else if (off) {
+    cliNote = "the Grok CLI may not be started";
+    out.push(fail("Grok CLI", off.problem, off.fix));
   } else {
     const plan = /Plan:\s*(.+)/.exec((await sh("grok", ["usage"])).stdout)?.[1]?.trim() ?? "unknown";
     out.push(ok("Grok CLI", `${firstLine(v.stdout)}, signed in, plan: ${plan} (chat runs on it)`));
     const dir = scratch("grok");
-    const r = await sh("grok", ["-p",
+    const r = await sh(grokProgram(), ["-p",
       "Use only your built-in X (Twitter) search tool, not web search, to find the single most recent post from the account @xai. Reply with only the post link in the form https://x.com/<handle>/status/<id> and its date. If X search is unavailable, say so and do not invent a link.",
-      "--output-format", "json", "--no-memory", "--no-subagents", "--max-turns", "6", "--disallowed-tools", "run_terminal_cmd,write,search_replace"], 150_000, dir);
+      "--output-format", "json", "--max-turns", "6", ...GROK_FENCE], 150_000, dir);
     let answer = r.stdout;
     try { answer = JSON.parse(r.stdout).result ?? answer; } catch { /* not JSON, use raw text */ }
     cliXSearch = X_LINK.test(answer);

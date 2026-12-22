@@ -1,16 +1,18 @@
 #!/bin/sh
 # A stand-in for the Antigravity CLI (agy), for tests. It never touches the network or a real account.
 # Which behaviour it plays is read from a file named "scenario" in the folder it is run from:
-#   ok (a research answer with sources), opinion (a plain answer, no searches), quota, signed-out,
-#   runaway (never stops searching), deadline (agy's own time limit), hang
+#   ok (a research answer with sources), opinion (a plain answer, no searches), repeat (word by word, then exactly what it was sent), slow (the same, with a pause),
+#   picture (a helper with its own conversation makes it), refused (ends without an answer, because it tried to open something it may not), quota, no-credit, signed-out,
+#   runaway (never stops searching), deadline (agy's own time limit), hang (starts, then nothing ever happens)
 # (The app passes almost no environment variables to a CLI, on purpose, so a file is how a test picks the behaviour.)
 scenario=$(cat "$(dirname "$0")/scenario" 2>/dev/null || echo ok)
 if [ "$1" = "login" ]; then
   [ "$scenario" = "signed-out" ] && { echo "Not signed in"; exit 1; }
   echo "Signed in"; exit 0
 fi
-[ "$1" = "--version" ] && { echo "agy 0.0.0 (stand-in for tests)"; exit 0; }
+[ "$1" = "--version" ] && { echo "agy 1.6.2 (stand-in for tests)"; exit 0; }
 [ "$1" = "usage" ] && { printf 'Gemini Models\tWeekly Limit Remaining\t100%%\t2099-01-01T00:00:00Z\n'; exit 0; }
+printf '%s\n' "$@" > "$(dirname "$0")/agy-args"
 search() { printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"step_index\":$1,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"search_web\",\"tool_info\":{\"name\":\"search_web\",\"parameters\":{\"query\":\"query $1\"}}}}"; }
 printf '%s\n' '{"event":"init","conversation_id":"fake","init":{"tools":["search_web"]}}'
 case "$scenario" in
@@ -21,6 +23,25 @@ case "$scenario" in
     ;;
   opinion)
     printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"(Stand-in answer for tests, not the real Gemini.) Pick the one whose data model fits: a relational database with SQL suits most small SaaS products, a document store suits chat-like or offline-first apps. Check pricing at your expected scale before committing."}}'
+    ;;
+  picture)
+    printf '%s\n' '{"event":"step_update","step_update":{"conversation_id":"fake","step_index":1,"state":"DONE","step_type":"subagent","tool_name":"invoke_subagent","subagent_info":{"subagents":[{"conversation_id":"helper"}]}}}'
+    printf '%s\n' '{"event":"result","result":{"conversation_id":"fake","status":"SUCCESS","response":"A street at night."}}'
+    ;;
+  refused)
+    printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"I will read that file."}}'
+    printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"read_file","display_name":"ReadFile"}]}}'
+    echo 'jetski: no output produced — a tool required the "read_file" permission that headless mode cannot prompt for, so it was auto-denied.' >&2
+    ;;
+  repeat|slow)
+    PROMPT="$2" PAUSE="$scenario" node -e '
+      const say = (event) => console.log(JSON.stringify(event)), delta = (text_delta) => say({ event: "step_update", step_update: { step_index: 1, state: "ACTIVE", step_type: "agent_response", text_delta } });
+      delta("Gemini "); delta("was sent");
+      setTimeout(() => say({ event: "result", result: { status: "SUCCESS", response: "Gemini was sent: " + process.env.PROMPT } }), process.env.PAUSE === "slow" ? 1000 : 0);'
+    ;;
+  no-credit)
+    echo "error: Insufficient credits on this account." >&2
+    exit 1
     ;;
   quota)
     search 1

@@ -9,17 +9,19 @@ import { Button } from "@/components/ui/button";
 import type { HandoffCard } from "@/lib/db/queries";
 import { LEAVES_THIS_MAC } from "@/lib/providers/types";
 
-const TEAM: Record<string, { name: string; dot: string }> = {
+export const TEAM: Record<string, { name: string; dot: string }> = {
   chatgpt: { name: "ChatGPT", dot: "bg-emerald-500" },
   gemini: { name: "Gemini", dot: "bg-blue-500" },
   grok: { name: "Grok", dot: "bg-foreground" },
   open: { name: "Open model", dot: "bg-teal-500" },
   claude: { name: "Claude", dot: "bg-orange-400" },
   council: { name: "Council", dot: "bg-violet-500" },
+  project: { name: "This project", dot: "bg-orange-400" },
 };
 const MODES: Record<string, string> = {
   text: "second opinion", image: "image", image_edit: "image edit", research: "web research",
   long_context: "long documents", x_search: "X search", chat: "chat", council: "council", text_job: "text job",
+  change: "change a file", command: "run a command", website: "reach a website", size: "too big for undo",
 };
 
 const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; } };
@@ -40,6 +42,7 @@ function statusLabel(c: HandoffCard) {
 export function HandoffCardView({ card, progress, onChange }: { card: HandoffCard; progress?: string; onChange?: (card: HandoffCard) => void }) {
   const active = card.status === "queued" || card.status === "running";
   const asking = card.status === "needs_approval";
+  const exact = card.provider === "project"; // the user approves exactly what is shown
   const timed = active || card.status === "done" || card.status === "failed" || card.status === "cancelled";
   const answer = async (approve: boolean) => {
     try {
@@ -82,6 +85,7 @@ export function HandoffCardView({ card, progress, onChange }: { card: HandoffCar
       {asking && (
         <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2">
           <p>{card.note}</p>
+          {exact && <pre aria-label="What Claude asks for" className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-2 font-mono text-xs">{card.brief}</pre>}
           <div className="mt-2 flex gap-2">
             <Button size="sm" onClick={() => answer(true)}>Approve</Button>
             <Button size="sm" variant="outline" onClick={() => answer(false)}>Deny</Button>
@@ -89,10 +93,12 @@ export function HandoffCardView({ card, progress, onChange }: { card: HandoffCar
         </div>
       )}
 
-      <details className="mt-2">
-        <summary className="cursor-pointer text-muted-foreground hover:text-foreground">What Claude asked for</summary>
-        <p className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-2">{card.brief}</p>
-      </details>
+      {!(exact && asking) && (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">What Claude asked for</summary>
+          <p className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-2">{card.brief}</p>
+        </details>
+      )}
 
       {card.model && card.accessPath === "api" && <p className="mt-2 text-muted-foreground">{LEAVES_THIS_MAC}</p>}
       {active && progress && <p className="mt-2 truncate text-muted-foreground">{progress}</p>}

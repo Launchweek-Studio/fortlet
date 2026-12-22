@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for the Mac's window for choosing a folder. Picks the folder named in "pick-folder" in the test's data folder. Without it, the window was closed.
+cat "$FORTLET_DATA_DIR/pick-folder" 2>/dev/null || { echo "execution error: User canceled. (-128)" >&2; exit 1; }

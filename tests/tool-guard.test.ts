@@ -11,10 +11,10 @@ test("the guard asks about every tool it does not know, whatever that tool allow
 test("a handoff goes to its gate, and anything else is refused", async () => {
   const ctx = { signal: new AbortController().signal, toolUseID: "x" };
   const handoff = vi.fn(async () => ({ behavior: "deny" as const, message: "asked" }));
-  await decideTool("mcp__fortlet__ask_grok", {}, ctx, handoff);
+  await decideTool("mcp__fortlet__ask_grok", {}, ctx, { handoff });
   expect(handoff).toHaveBeenCalledWith("ask_grok", {}, ctx);
-  expect((await decideTool("WebSearch", {}, ctx, handoff)).behavior).toBe("allow");
-  for (const name of ["Bash", "mcp__claude_ai_Gmail__send_message"]) expect((await decideTool(name, {}, ctx, handoff)).behavior).toBe("deny");
+  expect((await decideTool("WebSearch", {}, ctx, { handoff })).behavior).toBe("allow");
+  for (const name of ["Bash", "mcp__claude_ai_Gmail__send_message"]) expect((await decideTool(name, {}, ctx, { handoff })).behavior).toBe("deny");
   expect((await decideTool("mcp__fortlet__ask_grok", {}, ctx)).behavior).toBe("deny"); // titles, council seats and @claude have no handoffs
   expect(handoff).toHaveBeenCalledTimes(1);
 });

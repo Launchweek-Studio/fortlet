@@ -40,7 +40,7 @@ export function claudeBudgetState() {
 // New chats start on this model. Past 80% of the budget that is Sonnet, to stretch what is left.
 export function effectiveDefaultModel(): ModelId {
   const saved = savedDefaultModel();
-  return claudeBudgetState().level !== "ok" && saved === "claude-opus-5-5" ? "claude-sonnet-5-5" : saved;
+  return claudeBudgetState().level !== "ok" && (saved === "claude-fable-5-2" || saved === "claude-opus-5-6") ? "claude-sonnet-5-6" : saved;
 }
 
 // Set aside for each answer while it is being written: the dearest one of this billing cycle, and never less than a dollar.
@@ -56,7 +56,7 @@ export function turnBlockedReason(others = 0): string | null {
     return `The ${others === 1 ? "answer" : `${others} answers`} being written in your other chats could use up the rest of Claude's monthly budget ($${s.spent.toFixed(2)} of $${s.budget.toFixed(2)} spent). Wait until one is finished, or raise the budget in Settings.`;
   }
   return s.level === "out"
-    ? `Claude's budget for this billing cycle is used up ($${s.spent.toFixed(2)} of $${s.budget.toFixed(2)}). Raise it in Settings.`
+    ? `Claude's budget for this billing cycle is used up ($${s.spent.toFixed(2)} of $${s.budget.toFixed(2)}). Raise it in Settings. In a chat outside a project, ChatGPT or Gemini can still answer if you have them: pick one at the top.`
     : null;
 }
 
@@ -68,6 +68,6 @@ export function banners(): Banner[] {
   const s = claudeBudgetState();
   const blocked = turnBlockedReason();
   if (blocked) out.push({ tone: "stop", text: blocked });
-  else if (s.level === "low") out.push({ tone: "warn", text: `Claude has used $${s.spent.toFixed(2)} of this cycle's $${s.budget.toFixed(2)} budget. New chats now start on Sonnet 5.5 to stretch what is left.` });
+  else if (s.level === "low") out.push({ tone: "warn", text: `Claude has used $${s.spent.toFixed(2)} of this cycle's $${s.budget.toFixed(2)} budget. New chats now start on Sonnet to stretch what is left.` });
   return out;
 }

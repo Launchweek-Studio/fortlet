@@ -189,7 +189,7 @@ describe("a job on this Mac", () => {
     expect(await saveOpenModel("huggingface", "acme/river-8b", "5", "off")).toMatchObject({ ok: true });
     expect(await saveOpenModel("mac", MODEL)).toMatchObject({ ok: true });
     const form = new FormData();
-    for (const [k, v] of Object.entries({ claude_monthly_budget_usd: "5", grok_monthly_cap_usd: "10", billing_cycle_start_day: "1", default_model: "claude-opus-5-5", grok_path: "auto", obsidian_vault_path: "" })) form.set(k, v);
+    for (const [k, v] of Object.entries({ claude_monthly_budget_usd: "5", grok_monthly_cap_usd: "10", billing_cycle_start_day: "1", default_model: "claude-opus-5-6", grok_path: "auto", obsidian_vault_path: "" })) form.set(k, v);
     expect(await saveSettings(null, form)).toMatchObject({ ok: true });
     expect(memoryGuard()).toBe("strict");
   });

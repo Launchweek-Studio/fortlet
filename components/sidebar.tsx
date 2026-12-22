@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Activity, BarChart3, Columns2, Library, Menu, Moon, MoreHorizontal, Pencil, Plus, Rows2, Search, Settings, Sun, Trash2 } from "lucide-react";
-import { conversationCost, removeConversation, renameConversation } from "@/app/actions";
+import { Activity, BarChart3, ChevronRight, Columns2, FolderOpen, FolderPlus, Library, Menu, Moon, MoreHorizontal, Pencil, Plus, Rows2, Search, Settings, Sun, Trash2, X } from "lucide-react";
+import { conversationCost, forgetProject, newChatInProject, removeConversation, renameConversation } from "@/app/actions";
 import { ChatMark } from "@/components/chat-mark";
 import { listenLive, useMarks } from "@/components/live";
+import { NewProject, type ProjectItem } from "@/components/projects";
 import { DRAG_CHAT, openBeside, openChat, openNew, SIDE_BY_SIDE, useSideBySide } from "@/components/side-by-side-state";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -15,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { panelsOf } from "@/lib/layout";
 import { cn } from "@/lib/utils";
 
-export interface SidebarItem { id: string; title: string; updatedAt: number }
+export interface SidebarItem { id: string; title: string; updatedAt: number; projectId: string | null }
 
 const PAGES = [
   { href: "/models", label: "Model library", Icon: Library },
@@ -32,7 +33,7 @@ function groupOf(time: number, startOfToday: number) {
   return "Older";
 }
 
-export function Sidebar({ conversations }: { conversations: SidebarItem[] }) {
+export function Sidebar({ conversations, projects }: { conversations: SidebarItem[]; projects: ProjectItem[] }) {
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = useState(false); // phones only
@@ -131,8 +132,96 @@ export function Sidebar({ conversations }: { conversations: SidebarItem[] }) {
     }
   }
 
+  // --- projects
+  const [naming, setNaming] = useState(false); // the New project window is open
+  const [closed, setClosed] = useState<string[]>([]); // projects whose chats are folded away
+  const [removing, setRemoving] = useState<string | null>(null); // project asking "Remove?"
+  const [picking, setPicking] = useState(false); // the Mac's folder window is open
+  const goMade = (chat: string) => { router.refresh(); go(chat); };
+  async function openAFolder() {
+    setPicking(true);
+    try {
+      const reply = await fetch("/api/open-folder", { method: "POST" }).then((r) => r.json()) as { chat?: string; error?: string };
+      if (reply.error) toast(reply.error);
+      if (reply.chat) goMade(reply.chat);
+    } catch { toast("Could not reach Fortlet. Check that it is running."); } finally { setPicking(false); }
+  }
+  async function newChatIn(p: ProjectItem) {
+    const chat = await newChatInProject(p.id).catch(() => null);
+    if (!chat) return toast(`Could not start a chat in ${p.name}. Try again.`);
+    setClosed((all) => all.filter((id) => id !== p.id));
+    goMade(chat);
+  }
+  async function removeFromFortlet(p: ProjectItem) {
+    setRemoving(null);
+    const problem = await forgetProject(p.id).catch(() => "Could not reach Fortlet. Try again.");
+    if (problem) toast(problem);
+    else toast(`${p.name} is gone from Fortlet. Its files are still in ${p.folder}`, "ok");
+  }
+
   const startOfToday = new Date().setHours(0, 0, 0, 0);
-  const shown = conversations.filter((c) => c.title.toLowerCase().includes(search.trim().toLowerCase()));
+  const wanted = search.trim().toLowerCase(), fits = (text: string) => text.toLowerCase().includes(wanted);
+  const inProjects = projects.map((p) => ({ p, chats: conversations.filter((c) => c.projectId === p.id && (fits(c.title) || fits(p.name))) })).filter((g) => !wanted || g.chats.length || fits(g.p.name));
+  const loose = conversations.filter((c) => !c.projectId && fits(c.title));
+  const shown = [...inProjects.flatMap((g) => g.chats), ...loose]; // in the order of the list
+
+  // One chat in the list, in a project or not.
+  const row = (c: SidebarItem) => (
+    <li key={c.id} className={cn("group flex items-center rounded-md hover:bg-sidebar-accent", current === c.id && "bg-sidebar-accent")}>
+      {editing === c.id ? (
+        <Input
+          autoFocus
+          aria-label="Conversation title"
+          defaultValue={c.title}
+          className="h-8"
+          onFocus={(e) => e.target.select()}
+          onBlur={(e) => saveTitle(c.id, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") setEditing(null);
+          }}
+        />
+      ) : deleting?.id === c.id && deleting.cost > 0 ? (
+        <div className="w-full rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm">
+          <p id="delete-cost">
+            This chat spent <strong>{deleting.cost < 0.01 ? "less than $0.01" : `$${deleting.cost.toFixed(2)}`}</strong> on API credits. Are you sure you want to delete it?
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">You can&apos;t undo this. Anything it spent this month stops counting toward your limit.</p>
+          <div className="mt-2 flex gap-1">
+            <Button size="xs" variant="destructive" onClick={() => remove(c.id)}>Delete anyway</Button>
+            <Button size="xs" variant="ghost" autoFocus aria-describedby="delete-cost" onClick={() => setDeleting(null)}>Keep</Button>
+          </div>
+        </div>
+      ) : deleting?.id === c.id ? (
+        <div className="flex w-full items-center gap-1 py-0.5 pl-2 pr-1 text-sm">
+          <span className="flex-1">Delete this chat?</span>
+          <Button size="xs" variant="destructive" autoFocus onClick={() => remove(c.id)}>Delete</Button>
+          <Button size="xs" variant="ghost" onClick={() => setDeleting(null)}>Keep</Button>
+        </div>
+      ) : (
+        <>
+          <Link href={`/c/${c.id}`} aria-current={current === c.id ? "true" : undefined} onClick={instead(() => go(c.id))} onDragStart={(e) => e.dataTransfer.setData(DRAG_CHAT, c.id)} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-sm">
+            <span className="min-w-0 flex-1 truncate">{c.title}</span>
+            <ChatMark mark={marks[c.id]} />
+          </Link>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label={`Options for ${c.title}`}
+              className="mr-1 rounded p-1 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100"
+            >
+              <MoreHorizontal className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className={sideBySide ? "w-44" : "w-36"}>
+              {sideBySide && <DropdownMenuItem onClick={() => { openBeside(c.id, "right"); toPanels(); }}><Columns2 /> Open on the right</DropdownMenuItem>}
+              {sideBySide && <DropdownMenuItem onClick={() => { openBeside(c.id, "down"); toPanels(); }}><Rows2 /> Open below</DropdownMenuItem>}
+              <DropdownMenuItem onClick={() => setEditing(c.id)}><Pencil /> Rename</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onClick={() => askToDelete(c.id)}><Trash2 /> Delete</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </>
+      )}
+    </li>
+  );
 
   return (
     <>
@@ -155,6 +244,10 @@ export function Sidebar({ conversations }: { conversations: SidebarItem[] }) {
           <Button variant="outline" className="w-full justify-start" nativeButton={false} render={<Link href="/" onClick={instead(goNew)} />}>
             <Plus /> New chat <kbd className="ml-auto font-sans text-xs text-muted-foreground">⌘⇧O</kbd>
           </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" className="flex-1 justify-start" onClick={() => setNaming(true)}><FolderPlus /> New project</Button>
+            <Button variant="outline" size="sm" className="flex-1 justify-start" disabled={picking} title="Work on something you already have on this Mac" onClick={openAFolder}><FolderOpen /> Open a folder</Button>
+          </div>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -173,72 +266,46 @@ export function Sidebar({ conversations }: { conversations: SidebarItem[] }) {
           </div>
         </div>
         <nav aria-label="Conversations" className="flex-1 overflow-y-auto px-2 pb-3">
-          {shown.length === 0 && (
+          {inProjects.map(({ p, chats }) => {
+            const open = !!wanted || !closed.includes(p.id);
+            return (
+              <section key={p.id} aria-label={`Project ${p.name}`} className="mt-3">
+                <div className="group flex items-center">
+                  <h2 className="min-w-0 flex-1">
+                    <button type="button" aria-expanded={open} title={p.folder} className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left text-sm font-medium hover:bg-sidebar-accent" onClick={() => setClosed((all) => (open ? [...all, p.id] : all.filter((id) => id !== p.id)))}>
+                      <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground", open && "rotate-90")} aria-hidden /> <span className="truncate">{p.name}</span>
+                    </button>
+                  </h2>
+                  <button type="button" aria-label={`New chat in ${p.name}`} title="New chat in this project" className="rounded p-1 text-muted-foreground hover:text-foreground" onClick={() => newChatIn(p)}><Plus className="size-4" /></button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger aria-label={`Options for project ${p.name}`} className="mr-1 rounded p-1 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100"><MoreHorizontal className="size-4" /></DropdownMenuTrigger>
+                    <DropdownMenuContent className="w-48"><DropdownMenuItem onClick={() => setRemoving(p.id)}><X /> Remove from Fortlet…</DropdownMenuItem></DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+                {removing === p.id && (
+                  <div className="my-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm">
+                    <p id="remove-project">Remove {p.name} from Fortlet? Your files stay in the folder and its chats stay in this list. The copies for undo are deleted, so nothing in it can be undone any more.</p>
+                    <div className="mt-2 flex gap-1">
+                      <Button size="xs" variant="destructive" onClick={() => removeFromFortlet(p)}>Remove</Button>
+                      <Button size="xs" variant="ghost" autoFocus aria-describedby="remove-project" onClick={() => setRemoving(null)}>Keep</Button>
+                    </div>
+                  </div>
+                )}
+                {open && <ul className="pl-3">{chats.map(row)}</ul>}
+              </section>
+            );
+          })}
+          {shown.length === 0 && inProjects.length === 0 && (
             <p className="px-2 py-6 text-center text-sm text-muted-foreground">{conversations.length ? "No matches" : "No conversations yet"}</p>
           )}
           {GROUPS.map((group) => {
-            const items = shown.filter((c) => groupOf(c.updatedAt, startOfToday) === group);
+            const items = loose.filter((c) => groupOf(c.updatedAt, startOfToday) === group);
             if (!items.length) return null;
             return (
               <section key={group} className="mt-3">
                 <h2 className="px-2 pb-1 text-xs font-medium text-muted-foreground">{group}</h2>
                 <ul>
-                  {items.map((c) => (
-                    <li key={c.id} className={cn("group flex items-center rounded-md hover:bg-sidebar-accent", current === c.id && "bg-sidebar-accent")}>
-                      {editing === c.id ? (
-                        <Input
-                          autoFocus
-                          aria-label="Conversation title"
-                          defaultValue={c.title}
-                          className="h-8"
-                          onFocus={(e) => e.target.select()}
-                          onBlur={(e) => saveTitle(c.id, e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") e.currentTarget.blur();
-                            if (e.key === "Escape") setEditing(null);
-                          }}
-                        />
-                      ) : deleting?.id === c.id && deleting.cost > 0 ? (
-                        <div className="w-full rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm">
-                          <p id="delete-cost">
-                            This chat spent <strong>{deleting.cost < 0.01 ? "less than $0.01" : `$${deleting.cost.toFixed(2)}`}</strong> on API credits. Are you sure you want to delete it?
-                          </p>
-                          <p className="mt-1 text-xs text-muted-foreground">You can&apos;t undo this. Anything it spent this month stops counting toward your limit.</p>
-                          <div className="mt-2 flex gap-1">
-                            <Button size="xs" variant="destructive" onClick={() => remove(c.id)}>Delete anyway</Button>
-                            <Button size="xs" variant="ghost" autoFocus aria-describedby="delete-cost" onClick={() => setDeleting(null)}>Keep</Button>
-                          </div>
-                        </div>
-                      ) : deleting?.id === c.id ? (
-                        <div className="flex w-full items-center gap-1 py-0.5 pl-2 pr-1 text-sm">
-                          <span className="flex-1">Delete for good?</span>
-                          <Button size="xs" variant="destructive" autoFocus onClick={() => remove(c.id)}>Delete</Button>
-                          <Button size="xs" variant="ghost" onClick={() => setDeleting(null)}>Keep</Button>
-                        </div>
-                      ) : (
-                        <>
-                          <Link href={`/c/${c.id}`} aria-current={current === c.id ? "true" : undefined} onClick={instead(() => go(c.id))} onDragStart={(e) => e.dataTransfer.setData(DRAG_CHAT, c.id)} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-sm">
-                            <span className="min-w-0 flex-1 truncate">{c.title}</span>
-                            <ChatMark mark={marks[c.id]} />
-                          </Link>
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              aria-label={`Options for ${c.title}`}
-                              className="mr-1 rounded p-1 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100"
-                            >
-                              <MoreHorizontal className="size-4" />
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent className={sideBySide ? "w-44" : "w-36"}>
-                              {sideBySide && <DropdownMenuItem onClick={() => { openBeside(c.id, "right"); toPanels(); }}><Columns2 /> Open on the right</DropdownMenuItem>}
-                              {sideBySide && <DropdownMenuItem onClick={() => { openBeside(c.id, "down"); toPanels(); }}><Rows2 /> Open below</DropdownMenuItem>}
-                              <DropdownMenuItem onClick={() => setEditing(c.id)}><Pencil /> Rename</DropdownMenuItem>
-                              <DropdownMenuItem variant="destructive" onClick={() => askToDelete(c.id)}><Trash2 /> Delete</DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </>
-                      )}
-                    </li>
-                  ))}
+                  {items.map(row)}
                 </ul>
               </section>
             );
@@ -252,6 +319,7 @@ export function Sidebar({ conversations }: { conversations: SidebarItem[] }) {
           ))}
         </nav>
       </aside>
+      {naming && <NewProject onClose={() => setNaming(false)} onMade={goMade} />}
     </>
   );
 }
