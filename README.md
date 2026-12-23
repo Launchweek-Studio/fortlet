@@ -52,7 +52,7 @@ And, only if you want these teammates:
 | Ollama | An open AI model on this Mac | Install: https://ollama.com/download |
 | Git, 2.26 or newer | Building in a project: undo is made with it. Many Macs have it already | In Terminal, run `xcode-select --install` |
 
-Each link is that company's own install page. You sign in to each tool yourself, once, and that company's terms apply to what you do with it. Fortlet checks the version before it starts a tool: Codex must be 0.179.0 or newer, Antigravity 1.6.2 or newer and Grok Build 2.0.21 or newer. Those are the ones whose limits were tried (see "Where your words go"). An older one is not started, and the card shows the line that updates it. A tool that is missing or signed out does not stop the app: Claude just works without that teammate and tells you how to fix it.
+Each link is that company's own install page. You sign in to each tool yourself, once, and that company's terms apply to what you do with it. Fortlet checks the version before it starts a tool: Codex must be 0.179.0 or newer, Antigravity 1.6.2 or newer and Grok Build 2.0.21 or newer. Those are the ones whose limits were tried (see [Where your words go](#where-your-words-go)). An older one is not started, and the card shows the line that updates it. A tool that is missing or signed out does not stop the app: Claude just works without that teammate and tells you how to fix it.
 
 ## First-time setup
 
