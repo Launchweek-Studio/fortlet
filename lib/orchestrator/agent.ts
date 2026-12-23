@@ -15,7 +15,7 @@ import { claudeBlocks, type ClaudeBlock, type Upload } from "@/lib/uploads";
 import { NAMES, ONLY_CLAUDE_BUILDS, whoIs } from "@/lib/who-answers";
 import { askOther } from "./other-ai";
 import { beginBuilding, neverStarted, projectGate, projectOptions, PROJECT_STATUS, putBackNote, type ProjectRun } from "./project";
-import { asData, buildSystemPrompt, modelChoices, teammates } from "./prompt";
+import { asData, buildSystemPrompt, changedNote, changingParts, modelChoices, teammates, type Parts } from "./prompt";
 import { missedByClaude, receivedLines, savedChat } from "./saved-chat";
 import { approveHandoff, closeLeftoverCards, createTeamTools, TEAM_SERVER, type TurnTools } from "./tools";
 import { dataDir } from "@/lib/data-dir";
@@ -312,7 +312,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   let pieces: Piece[] = []; // turn.text, with the markers of the handoff cards as pieces of their own: a handoff that ran is never taken back
   const write = (piece: Piece) => { pieces.push(piece); turn.text += piece.text; emit({ type: "text", delta: piece.text }); };
 
-  // What Claude reads: what it may have missed, any @mention turned into a plain instruction, the user's words, then the attached files.
+  // What Claude reads: what is different from its instructions by now, what it may have missed, any @mention turned into a plain instruction, the user's words, then the attached files.
   const mentions = findMentions(userText);
   const team = teammates();
   const { pins } = pickedModels(userText, modelChoices()); // names that are not on the list were refused before this
@@ -320,9 +320,9 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   const last = earlier.at(-1)?.contentMd ?? "", missing = conversation.projectId ? neverStarted(conversationId, earlier) : missedByClaude(earlier);
   const why = conversation.projectId ? "These messages of the user's never reached you: they pressed Stop, or you could not start. Nothing was done about them, and if the new message wants something else instead, follow the new message" : "Other AIs answered in this chat since your last answer. Here is what you missed";
   const unfinished = missing.length ? savedChat(missing, "claude", why).text : last.endsWith(CUT_OFF) ? `Your last answer was cut off when the app closed, and you have no record of it. The user can see this much of it: ${asData(withoutHandoffs(last))}\n\nTheir new message:` : "";
-  const promptFor = (session: string | null): string | ClaudeBlock[] => {
+  const promptFor = (session: string | null, now: Parts): string | ClaudeBlock[] => {
     const missed = session ? unfinished : savedChat(earlier, "claude").text;
-    const words = [missed, conversation.projectId && putBackNote(conversationId, questionId), mentionInstruction(mentions, team.ready, team.missing, pins), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
+    const words = [session && changedNote(told, now), missed, conversation.projectId && putBackNote(conversationId, questionId), mentionInstruction(mentions, team.ready, team.missing, pins), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
     return attached.length ? [{ type: "text", text: words }, ...attached] : words;
   };
   const claudeAlone = mentions.has("claude") && mentions.size === 1; // @claude: no handoff tools this turn
@@ -373,15 +373,18 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   let copies: Awaited<ReturnType<typeof beginBuilding>> | undefined, reached = false;
   const teamTools = claudeAlone ? undefined : createTeamTools(forTools);
   let sessionId = conversation.sdkSessionId;
+  let told: Parts = JSON.parse(conversation.toldJson ?? "{}");
   let carried = conversation.sessionCostUsd ?? 0; // a continued chat reports its cost so far, earlier answers included
   const newPart = (total: number) => total - (total >= carried ? carried : 0);
   const attempt = async () => {
     if (!claude) return askOther({ model, conversationId, questionId, earlier, begun, text: userText, uploads, signal: turn.abort.signal, onText: (text) => write({ text }), onStatus: status, onReset: () => { turn.text = ""; emit({ type: "reset" }); } });
+    const now = changingParts();
     const r = await askClaude({
-      prompt: promptFor(sessionId), model, system: buildSystemPrompt(), cwd,
+      prompt: promptFor(sessionId, now), model, system: buildSystemPrompt(now), cwd,
       abort: turn.abort, resume: sessionId, chat: true, team: teamTools,
       building: building && copies && "project" in copies ? { project: copies.project, gate: (toolName, input, ctx) => projectGate(building, toolName, input, ctx) } : undefined,
-      onSession: (id) => { reached = true; updateConversation(conversationId, { sdkSessionId: (sessionId = id), sessionCostUsd: carried }); },
+      // From here on Claude's record has the message with its note, also when the user stops it or the service refuses it (seen with SDK 0.3.354).
+      onSession: (id) => { reached = true; updateConversation(conversationId, { sdkSessionId: (sessionId = id), sessionCostUsd: carried, toldJson: JSON.stringify((told = now)) }); },
       gate: (toolName, input, ctx) => approveHandoff(forTools, toolName, input, ctx),
       onText: write, onStatus: status,
       outOfMoney: (total) => (answerCost = newPart(total)) >= LEAST_USD && budgetLeft() <= 0,

@@ -1,0 +1,1 @@
+ALTER TABLE `conversations` ADD `told_json` text;

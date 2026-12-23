@@ -21,6 +21,7 @@ export const conversations = sqliteTable("conversations", {
   projectId: text("project_id").references(() => projects.id), // empty for an ordinary chat, which has no access to files
   sdkSessionId: text("sdk_session_id"),
   sessionCostUsd: real("session_cost_usd"), // the running total Claude last reported for that session, earlier answers included
+  toldJson: text("told_json"), // what Claude was last told in that session about things that can change (Parts in lib/orchestrator/prompt.ts). Empty for a session from before Fortlet kept this
   draftMd: text("draft_md"), // the answer being written right now, so closing the app does not lose it
   unseen: text("unseen", { enum: ["finished", "failed"] }), // how the last answer ended, until the chat has been on screen
   createdAt: integer("created_at").notNull(),

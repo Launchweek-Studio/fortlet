@@ -48,7 +48,7 @@ export function createConversation(model: string, projectId: string | null = nul
   return row;
 }
 
-export function updateConversation(id: string, patch: Partial<Pick<Conversation, "title" | "model" | "sdkSessionId" | "sessionCostUsd" | "draftMd" | "unseen">>) {
+export function updateConversation(id: string, patch: Partial<Pick<Conversation, "title" | "model" | "sdkSessionId" | "sessionCostUsd" | "toldJson" | "draftMd" | "unseen">>) {
   db.update(conversations).set(patch).where(eq(conversations.id, id)).run();
 }
 
