@@ -12,6 +12,7 @@ import { QuestionCard } from "@/components/question-card";
 import { toast } from "@/components/toaster";
 import { Button, buttonVariants } from "@/components/ui/button";
 import type { HandoffCard } from "@/lib/db/queries";
+import { cn } from "@/lib/utils";
 
 const clock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
 const LABEL: Record<string, string> = { queued: "Waits in line", running: "Working", done: "Done", needs_answer: "Needs you", failed: "Failed", cancelled: "Stopped" };
@@ -48,7 +49,7 @@ export function HelperCard({ card: c, ahead, busy, onChange }: { card: HandoffCa
       {running && asks.map((ask) => <div key={ask.id} className="mt-2">{ask.provider === "question" ? <QuestionCard card={ask} onChange={onChange} /> : <HandoffCardView card={ask} onChange={onChange} />}</div>)}
       {c.error && <p role={c.status === "failed" ? "alert" : undefined} className={`mt-2 break-words ${c.status === "failed" ? "text-destructive" : "text-muted-foreground"}`}>{c.error}</p>}
       {c.note && <p className="mt-2 text-muted-foreground">{c.note}</p>}
-      {c.resultText && !running && <div className="mt-2 break-words"><Markdown>{c.resultText}</Markdown></div>}
+      {c.resultText && !running && <div className="mt-2 break-words [&_li]:my-0 [&_p]:my-1.5 [&_ul]:my-1.5"><Markdown>{c.resultText}</Markdown></div>}
       {!running && answers.some((s) => s.fileCount || s.unfinished) && (
         <div className="mt-6 flex flex-col gap-6">{answers.map((s) => <StepsAfter key={s.id} steps={steps} question={s.messageId} disabled={busy} />)}</div>
       )}
@@ -59,7 +60,7 @@ export function HelperCard({ card: c, ahead, busy, onChange }: { card: HandoffCa
       </details>
 
       <div className="mt-3 flex flex-wrap gap-2 empty:hidden">
-        {chat && <Link href={`/c/${chat}`} className={buttonVariants({ size: "sm", variant: c.status === "needs_answer" ? "default" : "outline" })}>{c.status === "needs_answer" ? "Open and answer" : "Open"} <ArrowUpRight /></Link>}
+        {chat && <Link href={`/c/${chat}`} className={cn(buttonVariants({ size: "sm", variant: c.status === "needs_answer" ? "default" : "outline" }))}>{c.status === "needs_answer" ? "Open and answer" : "Open"} <ArrowUpRight /></Link>}
         {(c.status === "queued" || running) && <Button size="sm" variant="outline" disabled={busy} title={busy ? "Wait until Claude is done here" : "Stop the helper, and let the main chat do this itself"} onClick={() => press("here")}>Do it here</Button>}
         {(c.status === "queued" || running) && <Button size="sm" variant="outline" onClick={() => press("stop")}>Stop</Button>}
         {(c.status === "failed" || (c.status === "cancelled" && !c.note)) && <Button size="sm" variant="outline" onClick={() => press("carry on")}>{answers.length ? "Carry on" : "Try again"}</Button>}

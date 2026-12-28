@@ -194,7 +194,7 @@ function endJob(id: string, job: Job, c: Conversation, question: string, stopped
       job.report.open && `**Still open:** ${job.report.open}`,
     ].filter(Boolean).join("\n\n") });
     for (const decision of job.report.decisions ?? []) addLine(c.projectId!, "decisions", decision);
-    if (job.report.finished) addLine(c.projectId!, "done", `${row.mode}. ${job.report.changed} Checked: ${checked.join("; ") || "nothing was run"}.${job.report.open ? ` Open: ${job.report.open}` : ""}`);
+    if (job.report.finished) addLine(c.projectId!, "done", `${row.mode}. ${job.report.changed} Checked: ${checked.join(" ") || "nothing was run."}${job.report.open ? ` Open: ${job.report.open}` : ""}`);
   } else {
     if (job.did.length) jobs.set(id, { did: job.did, before: "needs_answer" }); // it can still report what it ran, once the user has answered
     const last = getMessages(c.id).findLast((m) => m.role === "assistant");
