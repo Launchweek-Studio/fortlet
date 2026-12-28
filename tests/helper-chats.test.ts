@@ -86,10 +86,10 @@ test("the whole way: a wish, a helper with a short brief, its report in the main
     yield await write(options, "form.html", "form");
     yield (await step(options, "Bash", { command: "npm run build" })).end;
     yield (await step(options, "Bash", { command: "npm test" }, true)).end;
-    yield (await step(options, "Bash", { command: "npm run lint | tail" })).end;
+    yield (await step(options, "Bash", { command: "npm run lint -- --max-warnings 0 --config the-very-strict-one.json | tail" })).end;
     expect(await use(options, "report_back", { ...done, checks: [{ command: "npm run e2e", shows: "It all works" }] })).toMatchObject({ ok: false, error: expect.stringContaining("no record that this ran") });
     expect(await use(options, "report_back", { ...done, changed: "The form is tested and works." })).toMatchObject({ ok: false, error: expect.stringContaining("nothing ran without an error") });
-    expect(await use(options, "report_back", { ...done, open: "Nobody sent a real message.", decisions: ["Mail goes to the owner"], checks: [{ command: "npm  run build", shows: "The page builds" }, { command: "npm test", shows: "The tests pass" }, { command: "npm run lint | tail", shows: "Clean code" }] })).toMatchObject({ ok: true });
+    expect(await use(options, "report_back", { ...done, open: "Nobody sent a real message.", decisions: ["Mail goes to the owner"], checks: [{ command: "npm  run build", shows: "The page builds" }, { command: "npm test", shows: "The tests pass" }, { command: "npm run lint -- --max-warnings 0 --config the-very-strict-one.json | tail", shows: "Clean code" }] })).toMatchObject({ ok: true });
     yield says("Done.");
     yield result();
   });
@@ -105,7 +105,7 @@ test("the whole way: a wish, a helper with a short brief, its report in the main
   expect(claude.asked[1]).toBe(getMessages(helper.id)[0].contentMd); // nothing hidden: the brief is the first message of that chat
   for (const part of ["Make the Contact form", "> I want this: hand over Contact form", "It is green.", "A shop for plants", "- index.html", "The page builds."]) expect(claude.asked[1]).toContain(part);
   // What was checked is Fortlet's own record, not Claude's words.
-  expect(card.resultText).toBe("**What changed:** There is a form now.\n\n**How it was checked:**\n- The page builds: `npm run build` ran without an error.\n- FAILED: `npm test` ended with an error (The tests pass).\n- `npm run lint | tail` ran, and Fortlet cannot tell whether it passed (Clean code).\n\n**Still open:** Nobody sent a real message.");
+  expect(card.resultText).toBe("**What changed:** There is a form now.\n\n**How it was checked:**\n- The page builds: `npm run build` ran without an error.\n- FAILED: `npm test` ended with an error (The tests pass).\n- `npm run lint -- --max-warnings 0 --config the-very-strict-on…` ran, and Fortlet cannot tell whether it passed (Clean code).\n\n**Still open:** Nobody sent a real message.");
   expect(readMemory(getProject(p.id)!)).toMatchObject({ decisions: expect.stringMatching(/^- \d{4}-\d\d-\d\d: Mail goes to the owner$/), done: expect.stringMatching(/Contact form\. There is a form now\. Checked: The page builds.*FAILED.*Open: Nobody sent/) });
   expect(card.steps).toMatchObject([{ kind: "answer", files: [{ path: "form.html", change: "new" }] }]);
   expect(getConversation(main)!.unseen).toBe("finished"); // the main chat shows that there is news

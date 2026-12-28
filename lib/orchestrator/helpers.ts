@@ -229,7 +229,8 @@ function outcome(did: Did[], command: string): "ok" | "failed" | "unclear" {
   return !run || run.ended === "failed" ? "failed" : hidesItsEnd(command) ? "unclear" : "ok";
 }
 function checkLine(did: Did[], { command, shows }: Report["checks"][number]): string {
-  const how = outcome(did, command), code = `\`${command.replace(/\s+/g, " ").replaceAll("`", "'").slice(0, 200)}\``;
+  const how = outcome(did, command), plain = command.replace(/\s+/g, " ").replaceAll("`", "'");
+  const code = `\`${plain.length > 60 ? `${plain.slice(0, 60).trimEnd()}…` : plain}\``; // a whole script in the report is a wall of code to someone who does not read code
   // shortcut: sees files that were changed with the file tools, not those that a command changed. Compare copies of the folder if that ever matters.
   const before = did.slice(did.indexOf(lastRun(did, command)!)).some((d) => d.command === undefined && d.ended !== "failed") ? " That was before the last change to the files." : "";
   return (how === "ok" ? `${shows}: ${code} ran without an error.` : how === "failed" ? `FAILED: ${code} ended with an error (${shows}).` : `${code} ran, and Fortlet cannot tell whether it passed (${shows}).`) + before;
