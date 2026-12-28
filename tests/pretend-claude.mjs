@@ -7,6 +7,7 @@
 //   "hand over <job>: <what>"  in the main chat of a project: starts a helper chat (one per line). In <what>, ";" stands for a new line
 //   in a helper chat    does what its brief says, runs each "run <command>" (one with "bad" in it fails), and reports back, unless it says "no report"
 //   "ask me"            asks a question with buttons
+//   "note this: <text>"  uses the memory tool to keep <text> about the user
 //   "run out of credit" says "Half of it." and stops because the key has no credit left
 //   "get stopped"       the safety check stops it twice and Opus 4.8 goes on, in the order the real program did it on 2026-12-22;
 //                       with "until <file>" the last words wait for that file
@@ -49,11 +50,12 @@ const mayI = (tool_name, input) => new Promise((said) => {
 
 // Uses one of Fortlet's own tools, which live in Fortlet and not in the Claude program.
 const use = async (name, args) => {
-  if ((await mayI(`mcp__fortlet__${name}`, args)).behavior !== "allow") return;
+  const may = await mayI(`mcp__fortlet__${name}`, args);
+  if (may.behavior !== "allow") return;
   const id = crypto.randomUUID();
   await new Promise((said) => {
     waiting.set(id, said);
-    send({ type: "control_request", request_id: id, request: { subtype: "mcp_message", server_name: "fortlet", message: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } } });
+    send({ type: "control_request", request_id: id, request: { subtype: "mcp_message", server_name: "fortlet", message: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "claudecode/toolUseId": may.toolUseID } } } } });
   });
 };
 
@@ -79,6 +81,9 @@ async function answer(all) {
     if (!over) says(" And the rest.");
   } else if (text.includes("ask a council")) {
     says((await mayI("mcp__fortlet__council", { question: "Are otters clever?", providers: ["claude", "chatgpt", "gemini"] })).behavior === "allow" ? "You said yes." : "You said no.");
+  } else if (text.includes("note this: ")) {
+    await use("remember", { about: "me", note: /note this: (.*)/.exec(text)[1] });
+    says("Noted.");
   } else if (text.includes("ask me")) {
     const questions = [{ question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Green", description: "Like the plants" }, { label: "Blue", description: "Like the sky" }] }];
     const reply = await mayI("AskUserQuestion", { questions });

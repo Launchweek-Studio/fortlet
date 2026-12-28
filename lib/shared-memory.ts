@@ -154,7 +154,7 @@ export function addNote(name: string, line: string): string | null {
 
 export function listNotes(): string[] {
   const at = folder();
-  return typeof at === "string" ? readdirSync(at).filter((name) => PAGE.test(name)).sort((a, b) => Number(b === ABOUT_ME) - Number(a === ABOUT_ME) || a.localeCompare(b)) : [];
+  return typeof at === "string" ? readdirSync(/* turbopackIgnore: true */ at).filter((name) => PAGE.test(name)).sort((a, b) => Number(b === ABOUT_ME) - Number(a === ABOUT_ME) || a.localeCompare(b)) : [];
 }
 
 // The page of a project. Its name is chosen once and kept, so renaming or a second project of the same name never mixes two up.
