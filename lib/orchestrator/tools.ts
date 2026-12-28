@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { createSdkMcpServer, tool, type PermissionResult } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type PermissionResult, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { grokCapAfterRaise, grokCapProblem, openCapAfterRaise, openCapProblem } from "@/lib/budget/caps";
 import { addDelegation, getArtifact, getConversation, getHandoffCard, setSetting, updateDelegation, type HandoffCard } from "@/lib/db/queries";
@@ -19,6 +19,8 @@ export const TEAM_SERVER = "fortlet";
 export interface TurnTools {
   conversationId: string;
   inProject?: boolean; // Claude is building in one of the user's projects, and the teammates work outside its fence
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  own?: SdkMcpToolDefinition<any>[]; // tools of Fortlet itself, for this chat only (lib/orchestrator/helpers.ts). Nothing leaves the project with them, so they need no OK
   pins?: Pins; // models picked with @teammate:name, which the app applies itself so Claude cannot swap them
   signal: AbortSignal; // fires on Stop, and when the turn is over
   handoffIds: string[]; // every handoff this turn started
@@ -128,6 +130,7 @@ export async function askOnCard(t: TurnTools, ask: Approval, ctx: CallContext): 
 // The SDK's permission callback for the team tools: asks on a card when this handoff needs the user's OK.
 export async function approveHandoff(t: TurnTools, toolName: string, input: Record<string, unknown>, ctx: CallContext): Promise<PermissionResult> {
   const allow: PermissionResult = { behavior: "allow", updatedInput: input };
+  if (t.own?.some((own) => own.name === toolName)) return allow;
   const ask = approvalNeeded(toolName, input, t.inProject);
   if (!ask) return allow;
   const picked = t.pins?.[ask.provider];
@@ -252,7 +255,7 @@ function chatFiles(t: TurnTools, ids: string[] | undefined) {
 const filePaths = (t: TurnTools, ids: string[] | undefined) => chatFiles(t, ids).map((file) => file.path);
 
 // The answer Claude reads. Images ride along so Claude can check the picture before passing it on.
-function reply(data: unknown, images: ImageArtifact[] = []) {
+export function reply(data: unknown, images: ImageArtifact[] = []) {
   return {
     content: [
       { type: "text" as const, text: JSON.stringify(data) },
@@ -263,7 +266,7 @@ function reply(data: unknown, images: ImageArtifact[] = []) {
 
 // A tool must hand Claude an answer even when something breaks, or the whole turn fails.
 // The second argument is the SDK's id for this tool call (checked with a real run: the permission callback gets the same id).
-const safe = <A>(fn: (args: A, callId?: string) => Promise<ReturnType<typeof reply>>) => async (args: A, extra: unknown) => {
+export const safe = <A>(fn: (args: A, callId?: string) => Promise<ReturnType<typeof reply>>) => async (args: A, extra: unknown) => {
   const callId = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta?.["claudecode/toolUseId"];
   try { return await fn(args, typeof callId === "string" ? callId : undefined); } catch (e) { return reply({ ok: false, error: e instanceof Error ? e.message : String(e) }); }
 };
@@ -379,6 +382,7 @@ export function createTeamTools(t: TurnTools) {
         }),
         sideBySide,
       ),
+      ...(t.own ?? []),
     ],
   });
 }

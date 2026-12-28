@@ -8,6 +8,7 @@ import type { FileStep, Message, Project } from "@/lib/db/schema";
 import { beforeCommandsFile, getProject, isMac, NEEDS_MAC, real, takeTurn, tempFolder, updateProject } from "@/lib/projects";
 import { copyProject, finishStep, forgetStep, startStep, stepView, stepViews, tidyCopies, TooBig, type StepView } from "@/lib/undo";
 import { asData } from "./prompt";
+import type { Did } from "./helpers";
 import { askOnCard, show, spelledOut, type CallContext, type TurnTools } from "./tools";
 
 // Claude building in a project: the fence around it, and who decides about each step.
@@ -131,6 +132,8 @@ export interface ProjectRun {
   t: TurnTools;
   sites: Map<string, Promise<boolean>>; // what the user said about each website during this answer, apart from a yes that is on the project's list
   status: (text: string) => void;
+  lookOnly?: boolean; // the main chat, while another chat of this project is at work: it answers at once, and changes nothing
+  did?: Did[]; // of a helper chat: Fortlet's own record of what it ran and changed
 }
 
 const inWords = (p: Project, path: unknown) => String(path ?? "").replace(p.folder + sep, "").replace(p.folder, "the project");
@@ -156,6 +159,7 @@ export async function projectGate(run: ProjectRun, name: string, input: Record<s
     run.status(name === "Read" ? `Reading ${short(p, path)}…` : "Looking through the files…");
     return yes;
   }
+  if (run.lookOnly && ["Edit", "Write", "Bash"].includes(name)) return no("Another chat of this project is at work right now, so here you can only read. Give this to a helper with start_helper: it waits in line.");
   if (name === "Edit" || name === "Write") {
     const path = input.file_path;
     if (!insideProject(p, path)) return no(`You can only change files inside this project (${p.folder}). Use a full path in it.`);
@@ -165,6 +169,7 @@ export async function projectGate(run: ProjectRun, name: string, input: Record<s
       if (answer.behavior === "deny") return answer;
       if (!insideProject(p, path) || inGitFolder(p, String(path))) return no("That path changed while it waited for an OK.");
     }
+    run.did?.push({ id: ctx.toolUseID });
     run.status(`Writing ${short(p, path)}…`);
     return yes;
   }
@@ -175,6 +180,7 @@ export async function projectGate(run: ProjectRun, name: string, input: Record<s
       const answer = await ask("command", String(input.command ?? ""), `Claude wants to run this command inside the project's fence.${input.description ? ` It says: ${String(input.description).slice(0, 200)}` : ""}`);
       if (answer.behavior === "deny") return answer;
     }
+    run.did?.push({ id: ctx.toolUseID, command: String(input.command ?? "") });
     run.status("Running a command…");
     return yes;
   }
@@ -230,6 +236,8 @@ interface Building {
 }
 // Waits in line, then saves a copy of the project. An error here means that Claude may not start. It is empty when the user stopped it.
 export async function beginBuilding(run: ProjectRun, o: { conversationId: string; messageId: string; signal: AbortSignal }): Promise<Building | { error: string }> {
+  const looking = run.lookOnly && getProject(run.projectId);
+  if (looking) return { project: looking, finish: async () => ({}), leave: () => {} }; // no copy: it changes nothing
   if (!isMac()) return { error: `Claude did not start. ${NEEDS_MAC} Nothing was changed.` };
   const leaveLine = await takeTurn(run.projectId, o.signal, () => run.status("Waiting in line. Another chat is working in this project…"));
   const quit = (error: string) => { leaveLine(); return { error }; };

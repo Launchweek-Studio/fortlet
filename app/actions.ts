@@ -5,11 +5,13 @@ import { revalidatePath } from "next/cache";
 import { effectiveDefaultModel } from "@/lib/budget/caps";
 import { dataDir } from "@/lib/data-dir";
 import { chatSpend, deleteConversation, getConversation, getDelegation, getDelegations, getHandoffCard, getMessages, updateConversation, updateDelegation } from "@/lib/db/queries";
+import { changeMemory, readMemory, type MemoryPart } from "@/lib/memory-page";
 import { exportToObsidian } from "@/lib/export/obsidian";
 import { announceMark, isActive, markSeen, stopTurn } from "@/lib/orchestrator/agent";
 import { answerApproval, cancelHandoff as cancelRunningHandoff } from "@/lib/orchestrator/tools";
+import { carryOnHelper, doItHere, stopHelper } from "@/lib/orchestrator/helpers";
 import { conversationView } from "@/lib/orchestrator/view";
-import { createProject, getProject, newProjectChat, projectChats, removeProject, updateProject } from "@/lib/projects";
+import { createProject, getProject, mainChat, newProjectChat, projectChats, removeProject, updateProject } from "@/lib/projects";
 import { tidyJob } from "@/lib/providers/file-fence";
 
 export async function renameConversation(id: string, title: string) {
@@ -79,10 +81,10 @@ export async function answerQuestions(id: string, answers: Record<string, string
 
 // --- projects
 
-// Makes the folder and a first chat in it.
+// Makes the folder and its main chat.
 export async function newProject(name: string): Promise<{ chat: string } | { error: string }> {
   try {
-    const chat = newProjectChat(createProject(String(name)).id, effectiveDefaultModel());
+    const chat = mainChat(createProject(String(name)).id, effectiveDefaultModel());
     revalidatePath("/", "layout");
     return { chat };
   } catch (e) {
@@ -94,6 +96,35 @@ export async function newChatInProject(projectId: string): Promise<string | null
   const chat = getProject(String(projectId)) ? newProjectChat(String(projectId), effectiveDefaultModel()) : null;
   revalidatePath("/", "layout");
   return chat;
+}
+
+export async function openMainChat(projectId: string): Promise<string | null> {
+  const chat = getProject(String(projectId)) ? mainChat(String(projectId), effectiveDefaultModel()) : null;
+  revalidatePath("/", "layout");
+  return chat;
+}
+
+// The buttons on the card of a helper chat. What happens then arrives over the live connection. "here" says why when it cannot be done now.
+export async function helperCardButton(id: string, button: "stop" | "carry on" | "here"): Promise<string | null> {
+  if (button === "here") return doItHere(String(id));
+  if (button === "stop") stopHelper(String(id));
+  else carryOnHelper(String(id));
+  return null;
+}
+
+export async function loadMemory(projectId: string) {
+  const p = getProject(String(projectId));
+  return p ? readMemory(p) : null;
+}
+
+// Saves what the user changed on the memory page. `was`: what they started from. When Claude changed the same part meanwhile, nothing is saved and false comes back.
+export async function saveMemory(projectId: string, changes: { part: MemoryPart; was: string; now: string }[]): Promise<boolean> {
+  const p = getProject(String(projectId));
+  if (!p) return false;
+  const saved = readMemory(p), parts = ["goal", "decisions", "done", ...(saved.planIsFile ? [] : ["plan"])];
+  if (changes.some((c) => !parts.includes(c.part) || saved[c.part] !== c.was)) return false;
+  changeMemory(p.id, () => Object.fromEntries(changes.map((c) => [c.part, String(c.now).slice(0, 200_000)])));
+  return true;
 }
 
 export async function setFreedom(projectId: string, freedom: "free" | "ask") {

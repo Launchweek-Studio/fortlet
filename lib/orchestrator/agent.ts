@@ -10,9 +10,11 @@ import type { LiveMessage, Mark, Running } from "@/lib/live";
 import { findMentions, mentionInstruction, pickedModels } from "@/lib/mentions";
 import { TITLE_MODEL } from "@/lib/models";
 import type { StepView } from "@/lib/undo";
+import { projectChats } from "@/lib/projects";
 import { TIMEOUTS } from "@/lib/providers/types";
 import { claudeBlocks, type ClaudeBlock, type Upload } from "@/lib/uploads";
 import { NAMES, ONLY_CLAUDE_BUILDS, whoIs } from "@/lib/who-answers";
+import { answerOver, didIn, helperBegan, helperTools, HELPER_STATUS, mainChatStart, roleOf, roleWords, type Did } from "./helpers";
 import { askOther } from "./other-ai";
 import { beginBuilding, neverStarted, projectGate, projectOptions, PROJECT_STATUS, putBackNote, type ProjectRun } from "./project";
 import { asData, buildSystemPrompt, changedNote, changingParts, modelChoices, teammates, type Parts } from "./prompt";
@@ -29,13 +31,14 @@ export type TurnEvent =
   | { type: "handoff"; card: HandoffCard } // a handoff card appeared or changed
   | { type: "progress"; id: string; line: string } // a live line from a running handoff
   | { type: "files"; step: StepView } // what an answer or an undo did to the project's files
+  | { type: "message"; message: Message } // the report of a helper chat, in the main chat: no answer is over because of it
   | { type: "done"; message: Message; received?: string } // received: how much of the chat this AI was given
   | { type: "title"; title: string }
   | { type: "error"; message: string; carryOn?: boolean } // carryOn: ChatGPT can take over from here
   | { type: "end" }; // all of it is over, the title included
 
 const OPEN_TOOLS = ["WebSearch", "WebFetch"]; // the only tools Claude may use without anyone deciding
-const STATUS: Record<string, string> = { WebSearch: "Searching the web…", WebFetch: "Reading a web page…", ...PROJECT_STATUS };
+const STATUS: Record<string, string> = { WebSearch: "Searching the web…", WebFetch: "Reading a web page…", ...PROJECT_STATUS, ...HELPER_STATUS };
 const TEAM_PREFIX = `mcp__${TEAM_SERVER}__`;
 
 const CHAT_GONE = "chat_gone"; // Claude Code deletes its own copy of a chat after a while (30 days unless told otherwise)
@@ -102,7 +105,8 @@ async function askClaude(o: {
   abort: AbortController; resume?: string | null; chat: boolean; onText?: (piece: Piece) => void; onStatus?: (text: string) => void;
   team?: ReturnType<typeof createTeamTools>; // the handoff tools, for chat turns
   gate?: Gate; // asks the user before a handoff when one needs their OK
-  building?: { project: Project; gate: ProjectGate }; // only for a chat in a project: without it Claude has no file tools at all
+  building?: { project: Project; gate: ProjectGate; did?: Did[] }; // only for a chat in a project: without it Claude has no file tools at all
+  forget?: boolean; // the main chat of a project never goes on from Claude's own record, so none is kept
   onSession?: (id: string) => void;
   onSafetyStop?: (model?: string) => void; // words were taken back, or this other model goes on, or both
   outOfMoney?: (total: number) => boolean; // asked after each step, with what the chat has cost so far
@@ -165,7 +169,7 @@ async function askClaude(o: {
         canUseTool: (name, input, ctx) => decideTool(name, input, ctx, { handoff: o.team && o.gate, project: o.building?.gate }),
         includePartialMessages: true,
         resume: o.resume ?? undefined,
-        persistSession: o.chat, // chats must be resumable, one-off calls (titles) leave nothing behind
+        persistSession: o.chat && !o.forget, // chats must be resumable, one-off calls (titles) leave nothing behind
         abortController: cutOff,
         pathToClaudeCodeExecutable: process.env.FORTLET_PRETEND_CLAUDE || undefined, // the browser tests put a stand-in here
       },
@@ -183,6 +187,10 @@ async function askClaude(o: {
         if (e.type === "content_block_delta" && e.delta.type === "text_delta") emit(e.delta.text);
         if (e.type === "content_block_start" && e.content_block.type === "tool_use") o.onStatus?.(STATUS[e.content_block.name] ?? (e.content_block.name.startsWith(TEAM_PREFIX) ? "Handing work to the team…" : "Working…"));
         if (e.type === "message_delta" && e.delta.stop_reason === "refusal") takeBack([undefined]); // stopped in the middle of a sentence: the SDK keeps no message of that
+      }
+      if (o.building?.did && m.type === "user" && Array.isArray(m.message.content)) for (const b of m.message.content) {
+        const did = b.type === "tool_result" && o.building.did.find((d) => d.id === b.tool_use_id);
+        if (did && b.type === "tool_result") did.ended = b.is_error ? "failed" : "ok";
       }
       if (o.building && m.type === "user" && Array.isArray(m.message.content) && !o.abort.signal.aborted && m.message.content.some((b) => b.type === "tool_result")) o.onStatus?.("Thinking…"); // a step is done
       // Claude's safety check stopped one model and another one goes on. The SDK names what it takes back here, in the first new message, or in both.
@@ -254,6 +262,9 @@ export function announceMark(conversationId: string) {
   tell({ type: "mark", conversationId, mark: !conversation ? null : turn ? markOfTurn(turn) : conversation.unseen });
 }
 
+// Something in a chat that is not part of an answer there, such as the card of a helper chat that goes on after it.
+export const announce = (conversationId: string, event: TurnEvent) => tell({ type: "event", conversationId, question: turns.get(conversationId)?.question ?? "", event });
+
 // An undo changed files: every page that shows this chat says so.
 export const announceStep = (step: StepView, conversationId: string) => tell({ type: "event", conversationId, question: step.messageId, event: { type: "files", step } });
 
@@ -282,7 +293,8 @@ function budgetLeft() {
 export const newAnswerProblem = () => turnBlockedReason(costsNow());
 
 // `model`: who answers this one message. `carryOn`: another AI answers a message that is already in the chat, after Claude could not finish.
-export function startTurn(conversationId: string, userText: string, uploads: Upload[] = [], questionId: string = crypto.randomUUID(), o: { model?: string; carryOn?: boolean } = {}) {
+// `here`: the brief of a job that the main chat of a project does itself after all.
+export function startTurn(conversationId: string, userText: string, uploads: Upload[] = [], questionId: string = crypto.randomUUID(), o: { model?: string; carryOn?: boolean; here?: string } = {}) {
   const conversation = getConversation(conversationId);
   if (!conversation || turns.has(conversationId)) throw new Error("Conversation is missing or already answering.");
   // Nothing from here to the moment this answer is registered waits for anything, so two chats can never both take the last of the budget.
@@ -308,6 +320,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   const status = (text: string) => emit({ type: "status", text });
   const notice = (text: string) => { turn.notices.push(text); emit({ type: "notice", text }); };
   const cwd = dataDir("scratch", conversationId);
+  const role = roleOf(conversation), lookOnly = role === "main" && !o.here && projectChats(conversation.projectId!).some(isActive);
   const show = () => emit({ type: "start", running: runningNow(conversationId, turn) });
   let pieces: Piece[] = []; // turn.text, with the markers of the handoff cards as pieces of their own: a handoff that ran is never taken back
   const write = (piece: Piece) => { pieces.push(piece); turn.text += piece.text; emit({ type: "text", delta: piece.text }); };
@@ -321,11 +334,11 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   const why = conversation.projectId ? "These messages of the user's never reached you: they pressed Stop, or you could not start. Nothing was done about them, and if the new message wants something else instead, follow the new message" : "Other AIs answered in this chat since your last answer. Here is what you missed";
   const unfinished = missing.length ? savedChat(missing, "claude", why).text : last.endsWith(CUT_OFF) ? `Your last answer was cut off when the app closed, and you have no record of it. The user can see this much of it: ${asData(withoutHandoffs(last))}\n\nTheir new message:` : "";
   const promptFor = (session: string | null, now: Parts): string | ClaudeBlock[] => {
-    const missed = session ? unfinished : savedChat(earlier, "claude").text;
+    const missed = role === "main" ? mainChatStart(conversation, earlier, { lookOnly, here: o.here }) : session ? unfinished : savedChat(earlier, "claude").text;
     const words = [session && changedNote(told, now), missed, conversation.projectId && putBackNote(conversationId, questionId), mentionInstruction(mentions, team.ready, team.missing, pins), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
     return attached.length ? [{ type: "text", text: words }, ...attached] : words;
   };
-  const claudeAlone = mentions.has("claude") && mentions.size === 1; // @claude: no handoff tools this turn
+  const claudeAlone = mentions.has("claude") && mentions.size === 1 && role !== "helper"; // a helper needs its report tool, and the brief quotes the user. Otherwise @claude: no handoff tools this turn
 
   // Handoffs stop on Stop, and any stragglers stop when the turn is over.
   const handoffStop = new AbortController();
@@ -369,20 +382,21 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       return seat;
     },
   };
-  const building: ProjectRun | undefined = conversation.projectId ? { projectId: conversation.projectId, t: forTools, sites: new Map(), status } : undefined;
+  const building: ProjectRun | undefined = conversation.projectId ? { projectId: conversation.projectId, t: forTools, sites: new Map(), status, lookOnly } : undefined;
   let copies: Awaited<ReturnType<typeof beginBuilding>> | undefined, reached = false;
+  if (role) forTools.own = helperTools(forTools, conversation, role, !!o.here);
   const teamTools = claudeAlone ? undefined : createTeamTools(forTools);
-  let sessionId = conversation.sdkSessionId;
+  let sessionId = role === "main" ? null : conversation.sdkSessionId;
   let told: Parts = JSON.parse(conversation.toldJson ?? "{}");
-  let carried = conversation.sessionCostUsd ?? 0; // a continued chat reports its cost so far, earlier answers included
+  let carried = sessionId ? conversation.sessionCostUsd ?? 0 : 0; // a continued chat reports its cost so far, earlier answers included
   const newPart = (total: number) => total - (total >= carried ? carried : 0);
   const attempt = async () => {
     if (!claude) return askOther({ model, conversationId, questionId, earlier, begun, text: userText, uploads, signal: turn.abort.signal, onText: (text) => write({ text }), onStatus: status, onReset: () => { turn.text = ""; emit({ type: "reset" }); } });
     const now = changingParts();
     const r = await askClaude({
-      prompt: promptFor(sessionId, now), model, system: buildSystemPrompt(now), cwd,
+      prompt: promptFor(sessionId, now), model, system: [buildSystemPrompt(now), roleWords(role)].filter(Boolean).join("\n\n"), cwd, forget: role === "main",
       abort: turn.abort, resume: sessionId, chat: true, team: teamTools,
-      building: building && copies && "project" in copies ? { project: copies.project, gate: (toolName, input, ctx) => projectGate(building, toolName, input, ctx) } : undefined,
+      building: building && copies && "project" in copies ? { project: copies.project, did: building.did, gate: (toolName, input, ctx) => projectGate(building, toolName, input, ctx) } : undefined,
       // From here on Claude's record has the message with its note, also when the user stops it or the service refuses it (seen with SDK 0.3.354).
       onSession: (id) => { reached = true; updateConversation(conversationId, { sdkSessionId: (sessionId = id), sessionCostUsd: carried, toldJson: JSON.stringify((told = now)) }); },
       gate: (toolName, input, ctx) => approveHandoff(forTools, toolName, input, ctx),
@@ -411,6 +425,8 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   turns.set(conversationId, turn); // last, so that nothing above can fail and leave the chat marked as answering
   show();
   announceMark(conversationId);
+  helperBegan(conversationId);
+  if (building) building.did = didIn(conversationId);
   const drafts = setInterval(saveDraft, 1000);
 
   void (async () => {
@@ -483,6 +499,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       if (copies && "finish" in copies) { await copies.finish(reached); copies.leave(); } // it did both already, unless something above failed
       release();
       emit({ type: "end" });
+      answerOver(conversation, questionId, turn.abort.signal.aborted);
       // Deleted during the answer or its title: Claude's program may have written on after that.
       if (!getConversation(conversationId)) rmSync(dataDir("claude", conversationId), { recursive: true, force: true, maxRetries: 5 });
     }

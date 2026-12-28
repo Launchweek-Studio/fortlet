@@ -4,6 +4,7 @@ import { currentModel, DEFAULT_MODEL } from "@/lib/models";
 import { stepViews } from "@/lib/undo";
 import { canBePicked, whoIs } from "@/lib/who-answers";
 import { explainLostAnswer, isActive, lastError } from "./agent";
+import { closeLostHelpers } from "./helpers";
 import { modelChoices } from "./prompt";
 import { receivedLines } from "./saved-chat";
 
@@ -19,6 +20,7 @@ export interface Attachment { id: string; name: string; mime: string }
 export function conversationView(id: string) {
   // No answer is running, so a half-written answer or a card that still says "working" was left behind by a restart.
   if (!isActive(id)) closeAbandonedWork(id);
+  closeLostHelpers(id);
   explainLostAnswer(id);
   const saved = getMessages(id), received = receivedLines(saved), problem = isActive(id) ? undefined : lastError(id);
   return {

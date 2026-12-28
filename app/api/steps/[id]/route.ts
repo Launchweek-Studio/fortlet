@@ -1,4 +1,5 @@
 import { announceStep, isActive } from "@/lib/orchestrator/agent";
+import { afterUndo } from "@/lib/orchestrator/helpers";
 import type { FileStep, Project } from "@/lib/db/schema";
 import { getProject, projectChats, takeTurn } from "@/lib/projects";
 import { fileChange, getStep, planUndo, stepView, undo } from "@/lib/undo";
@@ -32,7 +33,7 @@ export async function POST(req: Request, { params }: RouteContext<"/api/steps/[i
   const { seen } = (await req.json().catch(() => null)) ?? {};
   return alone((await params).id, async (p, step) => {
     const { step: done, plan, stuck } = await undo(p, step, String(seen));
-    if (done) announceStep(stepView(done), done.conversationId);
+    if (done) { announceStep(stepView(done), done.conversationId); afterUndo(done); }
     return { done: !!done, plan, stuck };
   });
 }
