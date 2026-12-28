@@ -33,6 +33,7 @@ interface RunOptions {
   timeoutMs: number;
   signal?: AbortSignal;
   onLine?: (line: string) => void; // each complete stdout line, as it arrives
+  env?: Record<string, string>; // instead of childEnv()
 }
 
 export function runSubprocess(opts: RunOptions): Promise<RunResult> {
@@ -40,7 +41,7 @@ export function runSubprocess(opts: RunOptions): Promise<RunResult> {
     // detached = own process group, so a timeout or cancel can kill the whole tree
     const child = spawn(opts.cmd, opts.args, {
       cwd: opts.cwd,
-      env: childEnv() as NodeJS.ProcessEnv,
+      env: (opts.env ?? childEnv()) as NodeJS.ProcessEnv,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });

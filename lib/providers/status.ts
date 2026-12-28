@@ -1,7 +1,8 @@
 import { claudeBudgetState, grokSpend, openSpend } from "@/lib/budget/caps";
 import { claudeKey, claudeKeyProblem } from "@/lib/claude-key";
+import { ownClaude, PAYS_BY_USE, PLAN } from "@/lib/own-claude";
 import { recentProviderTrouble } from "@/lib/db/queries";
-import { grokCap, openCap } from "@/lib/settings";
+import { claudeRunsOn, grokCap, openCap } from "@/lib/settings";
 import { xSearchGoesToApi } from "./grok";
 import { cliStatus, type Level } from "./health";
 import { localModels, PlainProblem } from "./ollama";
@@ -41,7 +42,7 @@ async function openStatus(): Promise<ProviderStatus | null> {
 // Free to run (no model is called), and remembered for a minute so page loads do not keep starting CLIs.
 export async function providerStatus(refresh = false): Promise<ProviderStatus[]> {
   if (!refresh && g.__fortletStatus && Date.now() - g.__fortletStatus.at < FRESH_MS) return g.__fortletStatus.value;
-  const [cli, open] = await Promise.all([cliStatus(), openStatus()]);
+  const [cli, open, own] = await Promise.all([cliStatus(), openStatus(), claudeRunsOn() === "own" ? ownClaude() : null]);
   const trouble = new Map(recentProviderTrouble().map((t) => [t.provider, t.problem]));
   // A failed handoff in the past hour outranks a login check that still looks fine.
   const withTrouble = (s: ProviderStatus): ProviderStatus =>
@@ -49,8 +50,11 @@ export async function providerStatus(refresh = false): Promise<ProviderStatus[]>
 
   const claude = claudeBudgetState(), oddKey = claudeKeyProblem(), used = `$${claude.spent.toFixed(2)} of $${claude.budget.toFixed(2)}`;
   const claudeStatus: ProviderStatus = {
-    id: "claude", name: "Claude", path: "your Anthropic API key",
-    ...(!claudeKey() ? { level: "fail", detail: "there is no Anthropic API key", fix: "Make a key at https://platform.claude.com, add ANTHROPIC_API_KEY=... to .env.local, then restart Fortlet" }
+    id: "claude", name: "Claude", path: own ? "your own Claude Code" : "your Anthropic API key",
+    ...(own ? ("problem" in own ? { level: "fail", detail: own.problem, fix: own.fix }
+        : own.signIn !== PLAN ? { level: "warn", detail: PAYS_BY_USE, fix: "claude auth login   (to use your plan)" }
+        : { level: "ok", detail: "ready, signed in with your Claude plan" })
+      : !claudeKey() ? { level: "fail", detail: "there is no Anthropic API key", fix: "Make a key at https://platform.claude.com, add ANTHROPIC_API_KEY=... to .env.local, then restart Fortlet" }
       : oddKey ? { level: "fail", detail: oddKey, fix: "Paste the key again, then restart Fortlet" }
       : claude.level === "out" ? { level: "fail", detail: `the monthly budget is used up (${used})`, fix: "Raise the budget in Settings." }
       : claude.level === "low" ? { level: "warn", detail: `the monthly budget is running low (${used})` }

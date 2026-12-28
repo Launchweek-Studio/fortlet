@@ -33,20 +33,26 @@ const byHand = (action: (data: FormData) => void) => (e: React.FormEvent<HTMLFor
 };
 
 export function SettingsForm({ values: v }: {
-  values: { budget: number; cap: number; cycleDay: number; model: ModelId; askFirst: boolean; grokPath: "auto" | "api"; vault: string };
+  values: { runsOn: "key" | "own"; budget: number; cap: number; cycleDay: number; model: ModelId; askFirst: boolean; grokPath: "auto" | "api"; vault: string };
 }) {
   const [saved, action, saving] = useActionState(saveSettings, null);
   return (
     <form onSubmit={byHand(action)} className="flex flex-col gap-8">
       <section aria-labelledby="claude-settings" className="flex flex-col gap-4">
         <h2 id="claude-settings" className="text-lg font-medium">Claude</h2>
+        <Field label="How Claude runs" hint="Fortlet never changes this by itself. Your own Claude Code is the program you installed and signed in to in Terminal. This uses your own Claude plan, and Anthropic could change its rules on this.">
+          <select name="claude_runs_on" defaultValue={v.runsOn} className={SELECT}>
+            <option value="key">Anthropic API key</option>
+            <option value="own">My own Claude Code</option>
+          </select>
+        </Field>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Default model" hint="For new chats. Each chat can still pick its own.">
             <select name="default_model" defaultValue={v.model} className={SELECT}>
               {MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
           </Field>
-          <Field label="Monthly budget (USD)" hint="Claude is paid per message, with your own API key. At 80% new chats start on Sonnet. At 100% new messages are blocked.">
+          <Field label="Monthly budget (USD)" hint="Only for the Anthropic API key, where Claude is paid per message. At 80% new chats start on Sonnet. At 100% new messages are blocked.">
             <Input name="claude_monthly_budget_usd" type="number" min={0} step="any" defaultValue={v.budget} required />
           </Field>
           <Field label="Billing cycle starts on day" hint="Day of the month (1 to 28) when spend counts start over.">
