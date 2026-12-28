@@ -12,17 +12,19 @@ import type { LiveMessage, Mark, Running } from "@/lib/live";
 import { findMentions, mentionInstruction, pickedModels } from "@/lib/mentions";
 import { TITLE_MODEL } from "@/lib/models";
 import type { StepView } from "@/lib/undo";
-import { projectChats } from "@/lib/projects";
+import { getProject, projectChats } from "@/lib/projects";
 import { TIMEOUTS } from "@/lib/providers/types";
 import { claudeBlocks, type ClaudeBlock, type Upload } from "@/lib/uploads";
 import { NAMES, ONLY_CLAUDE_BUILDS, whoIs } from "@/lib/who-answers";
 import { answerOver, didIn, helperBegan, helperTools, HELPER_STATUS, mainChatStart, roleOf, roleWords, type Did } from "./helpers";
 import { askOther } from "./other-ai";
+import { REMEMBER, rememberTool } from "./remember";
 import { beginBuilding, neverStarted, projectGate, projectOptions, PROJECT_STATUS, putBackNote, type ProjectRun } from "./project";
 import { asData, buildSystemPrompt, changedNote, changingParts, modelChoices, teammates, type Parts } from "./prompt";
 import { missedByClaude, receivedLines, savedChat } from "./saved-chat";
 import { approveHandoff, closeLeftoverCards, createTeamTools, TEAM_SERVER, type TurnTools } from "./tools";
 import { dataDir } from "@/lib/data-dir";
+import { memoryForClaude } from "@/lib/shared-memory";
 
 export type TurnEvent =
   | { type: "start"; running: Running } // also when Claude's safety check took words back or another model goes on: the answer as it is now
@@ -40,7 +42,7 @@ export type TurnEvent =
   | { type: "end" }; // all of it is over, the title included
 
 const OPEN_TOOLS = ["WebSearch", "WebFetch"]; // the only tools Claude may use without anyone deciding
-const STATUS: Record<string, string> = { WebSearch: "Searching the web…", WebFetch: "Reading a web page…", ...PROJECT_STATUS, ...HELPER_STATUS };
+const STATUS: Record<string, string> = { WebSearch: "Searching the web…", WebFetch: "Reading a web page…", ...PROJECT_STATUS, ...HELPER_STATUS, [`mcp__${TEAM_SERVER}__${REMEMBER}`]: "Saving a note…" };
 const TEAM_PREFIX = `mcp__${TEAM_SERVER}__`;
 
 const CHAT_GONE = "chat_gone"; // Claude Code deletes its own copy of a chat after a while (30 days unless told otherwise)
@@ -371,7 +373,8 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   const unfinished = missing.length ? savedChat(missing, "claude", why).text : last.endsWith(CUT_OFF) ? `Your last answer was cut off when the app closed, and you have no record of it. The user can see this much of it: ${asData(withoutHandoffs(last))}\n\nTheir new message:` : "";
   const promptFor = (session: string | null, now: Parts): string | ClaudeBlock[] => {
     const missed = role === "main" ? mainChatStart(conversation, earlier, { lookOnly, here: o.here }) : session ? unfinished : savedChat(earlier, "claude").text;
-    const words = [session && changedNote(told, now), missed, conversation.projectId && putBackNote(conversationId, questionId), mentionInstruction(mentions, team.ready, team.missing, pins), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
+    // The memory is read once, when Claude starts on a chat. Its own record has it from then on.
+    const words = [session && changedNote(told, now), !session && memoryForClaude(conversation.projectId ? getProject(conversation.projectId) : null), missed, conversation.projectId && putBackNote(conversationId, questionId), mentionInstruction(mentions, team.ready, team.missing, pins), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
     return attached.length ? [{ type: "text", text: words }, ...attached] : words;
   };
   const claudeAlone = mentions.has("claude") && mentions.size === 1 && role !== "helper"; // a helper needs its report tool, and the brief quotes the user. Otherwise @claude: no handoff tools this turn
@@ -421,7 +424,9 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   const building: ProjectRun | undefined = conversation.projectId ? { projectId: conversation.projectId, t: forTools, sites: new Map(), status, lookOnly } : undefined;
   let copies: Awaited<ReturnType<typeof beginBuilding>> | undefined, reached = false;
   if (role) forTools.own = helperTools(forTools, conversation, role, !!o.here);
-  const teamTools = claudeAlone ? undefined : createTeamTools(forTools);
+  const memory = claude ? rememberTool(forTools, conversation, role === "helper" || o.here ? "" : userText) : undefined; // a brief is Claude's words, not the user's
+  if (memory) { forTools.own = [...(forTools.own ?? []), memory.tool]; forTools.gates = { [REMEMBER]: memory.gate }; }
+  const teamTools = claudeAlone ? memory && createTeamTools(forTools, [memory.tool]) : createTeamTools(forTools);
   let sessionId = role === "main" ? null : conversation.sdkSessionId;
   let told: Parts = JSON.parse(conversation.toldJson ?? "{}");
   let carried = sessionId ? conversation.sessionCostUsd ?? 0 : 0; // a continued chat reports its cost so far, earlier answers included

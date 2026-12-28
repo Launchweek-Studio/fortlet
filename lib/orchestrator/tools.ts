@@ -21,6 +21,7 @@ export interface TurnTools {
   inProject?: boolean; // Claude is building in one of the user's projects, and the teammates work outside its fence
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   own?: SdkMcpToolDefinition<any>[]; // tools of Fortlet itself, for this chat only (lib/orchestrator/helpers.ts). Nothing leaves the project with them, so they need no OK
+  gates?: Record<string, (input: Record<string, unknown>, ctx: CallContext) => Promise<PermissionResult>>; // for a tool of Fortlet's own that needs the user first
   pins?: Pins; // models picked with @teammate:name, which the app applies itself so Claude cannot swap them
   signal: AbortSignal; // fires on Stop, and when the turn is over
   handoffIds: string[]; // every handoff this turn started
@@ -130,6 +131,8 @@ export async function askOnCard(t: TurnTools, ask: Approval, ctx: CallContext): 
 // The SDK's permission callback for the team tools: asks on a card when this handoff needs the user's OK.
 export async function approveHandoff(t: TurnTools, toolName: string, input: Record<string, unknown>, ctx: CallContext): Promise<PermissionResult> {
   const allow: PermissionResult = { behavior: "allow", updatedInput: input };
+  const gate = t.gates?.[toolName];
+  if (gate) return gate(input, ctx);
   if (t.own?.some((own) => own.name === toolName)) return allow;
   const ask = approvalNeeded(toolName, input, t.inProject);
   if (!ask) return allow;
@@ -277,14 +280,14 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
 // Checked with a real run: the SDK runs tool calls side by side only when they carry this hint, otherwise one after another.
 const sideBySide = { annotations: { readOnlyHint: true } };
 
-// Built fresh for every turn, so each tool knows which conversation it serves.
-export function createTeamTools(t: TurnTools) {
+// Built fresh for every turn, so each tool knows which conversation it serves. `only`: just these, without the team.
+export function createTeamTools(t: TurnTools, only?: NonNullable<TurnTools["own"]>) {
   const open = loadProvidersConfig().providers.open && openModel(); // no such tool until the user has chosen a model
   const members = ["claude", "chatgpt", "gemini", "grok", ...(open ? ["open" as const] : [])] as const;
   return createSdkMcpServer({
     name: TEAM_SERVER,
     alwaysLoad: true, // always in view, never something Claude has to look up first
-    tools: [
+    tools: only ?? [
       tool(
         "ask_chatgpt",
         "Hand a task to ChatGPT (it runs on the user's ChatGPT plan). Use for: generating images (mode \"image\"), editing or building on existing images (mode \"image_edit\", with their ids in reference_images), a second opinion on code or reasoning (mode \"text\"), and anything the user asks ChatGPT for by name. " +

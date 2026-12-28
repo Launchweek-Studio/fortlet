@@ -41,7 +41,7 @@ export default async function UsagePage({ searchParams }: PageProps<"/usage">) {
   const since = cycleStart();
   const usage = usageSince(since);
   const claude = claudeBudgetState(), own = claudeRunsOn() === "own";
-  const handoffs = usage.handoffs.filter((h) => !["council", "project", "question"].includes(h.provider)); // these rows are only an approval or a question
+  const handoffs = usage.handoffs.filter((h) => !["council", "project", "question", "memory"].includes(h.provider)); // these rows are only an approval, a question or a saved note
   const finished = handoffs.filter((h) => h.averageSeconds != null);
   const done = finished.reduce((n, h) => n + h.done, 0);
   const average = done ? finished.reduce((n, h) => n + h.averageSeconds! * h.done, 0) / done : null;

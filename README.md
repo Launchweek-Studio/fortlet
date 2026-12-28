@@ -135,7 +135,7 @@ Before a new version changes anything in the file with your chats, it makes a co
 
 ## Where your words go
 
-The app and everything it saves are on your Mac. The AIs are not: what you type, and the files you attach, go to Anthropic. When Claude hands off a job, the brief and the files that job needs go to that teammate's company too. Each card shows the brief. An open model that runs on this Mac gets its text from Claude, so Anthropic has already seen it.
+The app and everything it saves are on your Mac. The AIs are not: what you type, and the files you attach, go to Anthropic. When Claude hands off a job, the brief and the files that job needs go to that teammate's company too. With the memory on, Claude also reads your memory notes, so Anthropic gets them. Each card shows the brief. An open model that runs on this Mac gets its text from Claude, so Anthropic has already seen it.
 
 When you switch a chat to Codex or Antigravity, OpenAI or Google gets the text of the chat. Fortlet asks you once before that happens in a chat that others wrote in.
 
@@ -168,6 +168,7 @@ What Claude can open when it builds an app is explained under "Build an app in a
 - **"Claude's safety check stopped ...":** sometimes Anthropic's own safety check stops a Claude model halfway, and another Claude model writes the rest. A line under the answer then says which one took over. It is for that answer only.
 - **Deleting a chat** first tells you how much it spent. Deleting it also takes that money out of this month's count toward your limit.
 - **Save to Obsidian** (button at the top of a chat) writes the conversation as a note in your vault, in a folder named `Fortlet`. Choose your vault in Settings first. Pictures from websites are saved as links, so that opening the note does not load them.
+- **Memory** (off until you turn it on in Settings): a folder of plain notes, one page about you and one per project, that Claude reads when a chat starts. It belongs to Fortlet, not to a Claude account, so switching accounts keeps it. Say "remember this" and it is saved at once, with a card. When Claude wants to remember something by itself, you press Keep or Don't keep. You can edit or delete the notes in Settings or in Obsidian, and a change counts from the next chat. Put the folder in your vault or anywhere else; Fortlet reads and writes only inside it. Passwords and keys are refused, going by their look. ChatGPT, Gemini, Grok and open models do not get the notes. A project's memory page is separate: it is Fortlet's own record of goal, plan and what was done, while these notes hold what you chose to remember.
 
 | Shortcut | What it does |
 |---|---|
@@ -314,6 +315,7 @@ Fortlet uses only the keys in `.env.local`, also when another key is set for you
 |---|---|
 | `data/` | Everything the app saves: your conversations (`fortlet.db`, and Claude's own record of each one in `claude/`, unless it ran through your own Claude Code), generated images, attachments, a log per handoff, the copies of your chats (`chat-backups/`) and the copies for undo (`undo/`). Never committed. Copy this folder to back up. The app saves the full location of each picture and attachment, so if you move the project (or restore `data/` somewhere else), pictures and files in old chats stop showing until those saved locations are rewritten (the `path` column of the `artifacts` table in `fortlet.db`). Chats and their text are not affected. |
 | `Fortlet projects` in your home folder | The apps you start with New project, one folder each. |
+| The memory folder you chose | Your memory notes, when the memory is on. It is outside `data/`, so copy it too when you back up. |
 | `config/providers.yaml` | The teammate list: who is switched on, what each is good at, and the models you can pick for ChatGPT and Gemini. Editable in Settings. |
 | `prompts/orchestrator.md` | Claude's instructions: when to hand work off, and how to write its answers. Change it to your taste. |
 | `prompts/project.md` | What Claude is told besides, when it builds in a project. |

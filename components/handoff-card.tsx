@@ -17,6 +17,7 @@ export const TEAM: Record<string, { name: string; dot: string }> = {
   claude: { name: "Claude", dot: "bg-orange-400" },
   council: { name: "Council", dot: "bg-violet-500" },
   project: { name: "This project", dot: "bg-orange-400" },
+  memory: { name: "Memory", dot: "bg-violet-400" },
 };
 const MODES: Record<string, string> = {
   text: "second opinion", image: "image", image_edit: "image edit", research: "web research",
@@ -29,6 +30,7 @@ const clock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms
 const dollars = (usd: number) => (usd < 0.0001 ? "less than $0.0001" : `$${usd.toFixed(usd < 0.1 ? 4 : 2)}`); // $0.0000 would look free
 
 function statusLabel(c: HandoffCard) {
+  if (c.provider === "memory" && (c.status === "done" || c.status === "denied")) return c.status === "done" ? "Saved" : "Not kept";
   if (c.status === "queued") return "Waiting in line";
   if (c.status === "running") return "Working";
   if (c.status === "done") return "Done";
@@ -42,8 +44,9 @@ function statusLabel(c: HandoffCard) {
 export function HandoffCardView({ card, progress, onChange }: { card: HandoffCard; progress?: string; onChange?: (card: HandoffCard) => void }) {
   const active = card.status === "queued" || card.status === "running";
   const asking = card.status === "needs_approval";
-  const exact = card.provider === "project"; // the user approves exactly what is shown
-  const timed = active || card.status === "done" || card.status === "failed" || card.status === "cancelled";
+  const noted = card.provider === "memory"; // a short note: always shown as it is
+  const exact = noted || card.provider === "project"; // the user approves exactly what is shown
+  const timed = !noted && (active || card.status === "done" || card.status === "failed" || card.status === "cancelled");
   const answer = async (approve: boolean) => {
     try {
       const next = await answerHandoffApproval(card.id, approve);
@@ -87,13 +90,15 @@ export function HandoffCardView({ card, progress, onChange }: { card: HandoffCar
           <p>{card.note}</p>
           {exact && <pre aria-label="What Claude asks for" className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-2 font-mono text-xs">{card.brief}</pre>}
           <div className="mt-2 flex gap-2">
-            <Button size="sm" onClick={() => answer(true)}>Approve</Button>
-            <Button size="sm" variant="outline" onClick={() => answer(false)}>Deny</Button>
+            <Button size="sm" onClick={() => answer(true)}>{noted ? "Keep" : "Approve"}</Button>
+            <Button size="sm" variant="outline" onClick={() => answer(false)}>{noted ? "Don't keep" : "Deny"}</Button>
           </div>
         </div>
       )}
 
-      {!(exact && asking) && (
+      {noted && !asking && <p className="mt-2 break-words">{card.brief}</p>}
+
+      {!noted && !(exact && asking) && (
         <details className="mt-2">
           <summary className="cursor-pointer text-muted-foreground hover:text-foreground">What Claude asked for</summary>
           <p className="mt-1 whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-2">{card.brief}</p>
