@@ -5,6 +5,8 @@ import { budgetUsedUp, claudeBudgetState, turnBlockedReason } from "@/lib/budget
 import { addCost, addMessage, attachDelegationsToMessage, closeAbandonedWork, CUT_OFF, getConversation, getHandoffCards, getMessages, listUnseen, setMessageModel, updateConversation, type HandoffCard } from "@/lib/db/queries";
 import type { Message, Project } from "@/lib/db/schema";
 import { claudeEnv } from "@/lib/claude-key";
+import { forgetRecord, ownClaude, ownClaudeEnv, PAYS_BY_USE, PLAN } from "@/lib/own-claude";
+import { acceptedSignIn, claudeRunsOn } from "@/lib/settings";
 import { handoffMarker, withoutHandoffs } from "@/lib/handoff-marker";
 import type { LiveMessage, Mark, Running } from "@/lib/live";
 import { findMentions, mentionInstruction, pickedModels } from "@/lib/mentions";
@@ -43,6 +45,8 @@ const TEAM_PREFIX = `mcp__${TEAM_SERVER}__`;
 
 const CHAT_GONE = "chat_gone"; // Claude Code deletes its own copy of a chat after a while (30 days unless told otherwise)
 const NOT_THE_KEY = "not_the_key";
+const A_KEY = "a_key";
+const PLAN_LIMIT = "rate_limit"; // the SDK's name for it. With an API key it means "too fast"
 const NO_FENCE = "sandbox_required_unavailable"; // the SDK's name for it
 const SAFETY_STOP = "safety_stop"; // Claude's safety check stopped the answer, and no other model went on with it
 const STOP_GRACE_MS = 3000; // how long a stopped answer gets to report what it cost before it is cut off
@@ -67,9 +71,23 @@ const FRIENDLY: Record<string, string> = {
   [NO_FENCE]: "The fence around your project could not start on this Mac, so Claude did not start either. Nothing was changed.",
   [NOT_THE_KEY]: "Stopped: Claude was about to use something else than the ANTHROPIC_API_KEY in .env.local. Run npm run doctor to check the key.",
 };
-function friendly(code: string, words: string): string {
+// The same problems when Claude runs through the user's own Claude Code.
+const FRIENDLY_OWN: Record<string, string> = {
+  authentication_failed: "Your Claude Code is not signed in any more, or Anthropic did not accept the sign-in. Run this in Terminal: claude auth login",
+  oauth_org_not_allowed: "Your organization does not allow this Claude Code sign-in. Ask whoever manages your Claude account.",
+  billing_error: "Anthropic could not bill this to the account your Claude Code is signed in to. Run claude in Terminal to see why.",
+  model_not_found: "This Claude model is not available to your Claude Code. Pick another one at the top of the chat.",
+  account_on_hold: "Your Claude account is on hold. Sign in at claude.ai to see why.",
+  verification_required: "Anthropic wants you to verify your account. Sign in at claude.ai and follow the steps there.",
+  [A_KEY]: "Stopped: an Anthropic API key was about to pay for this answer, and you chose your own Claude Code. Run npm run doctor to check it.",
+};
+const when = (at: number) => new Date(at).toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+const planLimit = (resetsAt: number) => `Your Claude plan's limit is reached${resetsAt ? `. It starts over on ${when(resetsAt)}` : " for now"}. Fortlet does not move to an API key by itself: wait, or choose how Claude runs in Settings.`;
+
+function friendly(code: string, words: string, own?: { resetsAt: number }): string {
   if (!code) return "";
-  return FRIENDLY[code] || words || `Claude could not finish this answer (${code.replaceAll("_", " ")}). Try again.`;
+  if (own && code === PLAN_LIMIT) return planLimit(own.resetsAt);
+  return (own && FRIENDLY_OWN[code]) || FRIENDLY[code] || words || `Claude could not finish this answer (${code.replaceAll("_", " ")}). Try again.`;
 }
 
 type ProjectGate = (...call: Parameters<Gate>) => Promise<PermissionResult | undefined>;
@@ -98,10 +116,15 @@ export const costSoFar = async (claude: Query) => (await claude.usage_EXPERIMENT
 // Words of an answer as they arrive. `id`: the SDK's message they belong to, known a moment later. Words that are taken back become empty.
 interface Piece { text: string; id?: string }
 
+// Where the user's own Claude Code runs for a chat outside a project. One folder for all of them, because Claude Code remembers each folder it was started in.
+const ownFolder = () => { const folder = dataDir("scratch", "claude-code"); mkdirSync(folder, { recursive: true }); return folder; };
+
 // One call to Claude through the Agent SDK. Never throws: problems come back in `error`.
 async function askClaude(o: {
   prompt: string | ClaudeBlock[]; // plain text, or text plus attached images and documents
   model: string; system: string; cwd: string;
+  own: boolean; // through the user's own Claude Code, instead of on their API key
+  onNotice?: (text: string) => void;
   abort: AbortController; resume?: string | null; chat: boolean; onText?: (piece: Piece) => void; onStatus?: (text: string) => void;
   team?: ReturnType<typeof createTeamTools>; // the handoff tools, for chat turns
   gate?: Gate; // asks the user before a handoff when one needs their OK
@@ -111,7 +134,7 @@ async function askClaude(o: {
   onSafetyStop?: (model?: string) => void; // words were taken back, or this other model goes on, or both
   outOfMoney?: (total: number) => boolean; // asked after each step, with what the chat has cost so far
 }) {
-  let sessionId: string | undefined, code = "", sdkWords = "";
+  let sessionId: string | undefined, code = "", sdkWords = "", resetsAt = 0, paidExtra = false;
   let costUsd: number | null = null, tokensIn: number | null = null, tokensOut: number | null = null;
   const pieces: Piece[] = [], said = () => pieces.map((p) => p.text).join("");
   const emit = (text: string) => { if (!o.abort.signal.aborted) { const piece = { text }; pieces.push(piece); o.onText?.(piece); } }; // Stop takes effect at once
@@ -150,12 +173,16 @@ async function askClaude(o: {
   try {
     mkdirSync(o.cwd, { recursive: true });
     const own = o.building && projectOptions(o.building.project, o.system);
+    const mine = o.own ? await ownClaude() : undefined; // asked each time: the user can update it or sign out while Fortlet runs
+    if (mine && "problem" in mine) throw new Error(mine.words);
+    if (mine && mine.signIn !== PLAN && mine.signIn !== acceptedSignIn()) throw new Error(`${PAYS_BY_USE} So nothing was sent. To use your plan, run this in Terminal: claude auth login. To go on like this, press "Save settings" in Settings.`);
+    if (o.abort.signal.aborted) cutOff.abort(); // stopped while it was being asked
     claude = query({
       prompt: oneMessage(),
       options: {
         model: o.model,
-        cwd: own?.cwd ?? o.cwd,
-        env: { ...claudeEnv(basename(o.cwd)), ...own?.env }, // both folders are named after the chat
+        cwd: own?.cwd ?? (mine ? ownFolder() : o.cwd),
+        env: { ...(mine ? ownClaudeEnv() : claudeEnv(basename(o.cwd))), ...own?.env }, // both folders are named after the chat
         settingSources: [], // none of the Claude Code settings or CLAUDE.md files on this Mac, and nothing that came with a project
         skills: [], // and no skills, built-in ones included
         systemPrompt: own?.systemPrompt ?? o.system,
@@ -163,7 +190,8 @@ async function askClaude(o: {
         settings: { ...own?.settings, disableClaudeAiConnectors: true }, // none of the services connected to a Claude account
         tools: o.chat ? [...OPEN_TOOLS, ...(own?.tools ?? [])] : [], // no Bash and no file tools, except in a project
         mcpServers: o.team ? { [TEAM_SERVER]: o.team } : undefined,
-        maxBudgetUsd: Math.max(LEAST_USD, budgetLeft()), // checked between steps, so the last step can still pass it. betweenSteps also looks at what other answers use meanwhile
+        ...(mine && { strictMcpConfig: true, settingsDelivery: "initialize" as const }), // no connected services from anywhere else, and what Claude may do is not on a command line that others can read
+        maxBudgetUsd: mine ? undefined : Math.max(LEAST_USD, budgetLeft()), // checked between steps, so the last step can still pass it. betweenSteps also looks at what other answers use meanwhile
         permissionMode: "default",
         hooks: { PreToolUse: [{ hooks: [own ? alwaysAskInProject : alwaysAsk], onFailure: "block" }], PostToolBatch: [{ hooks: [betweenSteps] }] },
         canUseTool: (name, input, ctx) => decideTool(name, input, ctx, { handoff: o.team && o.gate, project: o.building?.gate }),
@@ -171,15 +199,21 @@ async function askClaude(o: {
         resume: o.resume ?? undefined,
         persistSession: o.chat && !o.forget, // chats must be resumable, one-off calls (titles) leave nothing behind
         abortController: cutOff,
-        pathToClaudeCodeExecutable: process.env.FORTLET_PRETEND_CLAUDE || undefined, // the browser tests put a stand-in here
+        pathToClaudeCodeExecutable: mine ? mine.program : process.env.FORTLET_PRETEND_CLAUDE || undefined, // the browser tests put a stand-in here
       },
     });
     for await (const m of claude) {
       if (m.type === "system" && m.subtype === "init") {
         // Only the user's own key may pay. This is the first thing Claude reports, so anything else is stopped as early as possible.
-        if (m.apiKeySource !== "ANTHROPIC_API_KEY") { code = NOT_THE_KEY; break; }
+        if (!o.own && m.apiKeySource !== "ANTHROPIC_API_KEY") { code = NOT_THE_KEY; break; }
+        if (o.own && m.apiKeySource === "ANTHROPIC_API_KEY") { code = A_KEY; break; }
         sessionId = m.session_id;
         o.onSession?.(sessionId);
+      }
+      if (o.own && m.type === "rate_limit_event") {
+        const { status, resetsAt: at = 0, isUsingOverage } = m.rate_limit_info;
+        if (status === "rejected") resetsAt = at < 1e12 ? at * 1000 : at; // seconds or milliseconds, depending on the version
+        else if (isUsingOverage && !paidExtra) { paidExtra = true; o.onNotice?.("Your Claude plan's limit is reached, so this answer runs on the paid extra usage that is switched on in your Claude account."); }
       }
       if (m.type === "stream_event" && m.parent_tool_use_id === null) {
         const e = m.event;
@@ -203,7 +237,7 @@ async function askClaude(o: {
       }
       if (m.type === "assistant" && m.error && code !== SAFETY_STOP) code = m.error; // after a safety stop this only says "invalid_request"
       if (m.type === "result") {
-        costUsd = m.total_cost_usd;
+        if (!o.own) costUsd = m.total_cost_usd; // on a plan this is a sum that nobody pays
         tokensIn = m.usage.input_tokens + m.usage.cache_read_input_tokens + m.usage.cache_creation_input_tokens;
         tokensOut = m.usage.output_tokens;
         hangUp();
@@ -220,7 +254,7 @@ async function askClaude(o: {
     o.abort.signal.removeEventListener("abort", stop);
   }
   if (o.abort.signal.aborted) code = ""; // the user stopped it: whatever it complained about on the way out is not a problem
-  return { text: said(), sessionId, code, error: friendly(code, sdkWords), costUsd, tokensIn, tokensOut };
+  return { text: said(), sessionId, code, error: friendly(code, sdkWords, o.own ? { resetsAt } : undefined), costUsd, tokensIn, tokensOut };
 }
 
 // Turns run on the server, independent of the browser. Pages only watch.
@@ -230,6 +264,7 @@ interface Turn {
   status: string; text: string; notices: string[]; abort: AbortController; handoffIds: string[];
   asking: Set<string>; // cards that wait for the user's OK
   cost: () => number; // of Claude's part so far, which is saved with the answer only at the end
+  own: boolean; // Claude runs through the user's own Claude Code for the whole of this answer, also when the choice in Settings changes meanwhile
 }
 interface Problem { message: string; carryOn?: boolean }
 const g = globalThis as { __fortletTurns?: Map<string, Turn>; __fortletErrors?: Map<string, Problem>; __fortletWatchers?: Set<(m: LiveMessage) => void> };
@@ -284,7 +319,7 @@ export function markSeen(conversationId: string) {
 }
 
 // The answers that Claude is writing right now all draw on what is left of the monthly budget.
-const costsNow = () => [...turns.values()].filter((t) => whoIs(t.model) === "claude").map((t) => t.cost());
+const costsNow = () => [...turns.values()].filter((t) => whoIs(t.model) === "claude" && !t.own).map((t) => t.cost());
 const beingSpent = () => costsNow().reduce((a, b) => a + b, 0);
 function budgetLeft() {
   const { budget, spent } = claudeBudgetState(beingSpent());
@@ -305,7 +340,8 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   closeAbandonedWork(conversationId); // the app was closed mid-answer and this page was never reloaded: keep that answer first
   const saved = getMessages(conversationId), at = o.carryOn ? saved.findIndex((m) => m.id === questionId) : saved.length;
   const earlier = saved.slice(0, at), begun = saved.slice(at + 1); // begun: what Claude wrote before it had to stop
-  const turn: Turn = { question: questionId, model, status: "", text: "", notices: [], abort: new AbortController(), handoffIds: [], asking: new Set(), cost: () => answerCost + councilCost };
+  const own = claude && claudeRunsOn() === "own";
+  const turn: Turn = { own, question: questionId, model, status: "", text: "", notices: [], abort: new AbortController(), handoffIds: [], asking: new Set(), cost: () => answerCost + councilCost };
   const emit = (event: TurnEvent) => {
     if (event.type === "status") turn.status = event.text;
     else if (event.type === "text") turn.status = "";
@@ -371,12 +407,12 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
         signal.addEventListener("abort", stop, { once: true });
         const timer = setTimeout(stop, TIMEOUTS.text);
         const r = await askClaude({
-          prompt: question, model: "claude-sonnet-5-6", cwd, abort, chat: false,
+          prompt: question, model: "claude-sonnet-5-6", own, cwd, abort, chat: false,
           system: "You are one member of a panel of AIs that each answer the same question independently. Give your own best answer, direct and complete. Never use em dashes.",
         });
         clearTimeout(timer);
         councilCost += r.costUsd ?? 0;
-        return { text: r.text, error: r.error, costUsd: r.costUsd };
+        return { text: r.text, error: r.error, costUsd: r.costUsd, path: own ? "plan" as const : "api" as const };
       })();
       pending.add(seat); // its card closes at once on Stop, but what it cost comes a moment later
       return seat;
@@ -394,7 +430,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
     if (!claude) return askOther({ model, conversationId, questionId, earlier, begun, text: userText, uploads, signal: turn.abort.signal, onText: (text) => write({ text }), onStatus: status, onReset: () => { turn.text = ""; emit({ type: "reset" }); } });
     const now = changingParts();
     const r = await askClaude({
-      prompt: promptFor(sessionId, now), model, system: [buildSystemPrompt(now), roleWords(role)].filter(Boolean).join("\n\n"), cwd, forget: role === "main",
+      prompt: promptFor(sessionId, now), model, system: [buildSystemPrompt(now), roleWords(role)].filter(Boolean).join("\n\n"), own, cwd, onNotice: notice, forget: role === "main",
       abort: turn.abort, resume: sessionId, chat: true, team: teamTools,
       building: building && copies && "project" in copies ? { project: copies.project, did: building.did, gate: (toolName, input, ctx) => projectGate(building, toolName, input, ctx) } : undefined,
       // From here on Claude's record has the message with its note, also when the user stops it or the service refuses it (seen with SDK 0.3.354).
@@ -434,17 +470,18 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       // In a project: first wait in line and save a copy. When that fails, Claude does not start.
       copies = building && await beginBuilding(building, { conversationId, messageId: questionId, signal: turn.abort.signal });
       // While it waited, other answers may have used up the budget. An empty reason: the user pressed Stop.
-      const reason = copies && ("error" in copies ? copies.error : budgetUsedUp(beingSpent()));
+      const reason = copies && ("error" in copies ? copies.error : own ? null : budgetUsedUp(beingSpent()));
       let r: Awaited<ReturnType<typeof attempt>> = reason != null
         ? { text: "", sessionId: undefined, code: "", error: reason, costUsd: null, tokensIn: null, tokensOut: null }
         : await attempt();
 
       // Claude's own record of this chat is gone: start a new one from the text saved here.
       if (r.code === CHAT_GONE && sessionId && !turn.abort.signal.aborted) {
+        await forgetRecord(sessionId); // it can still be in the folder of the other way to run Claude
         sessionId = null;
         carried = 0;
         const { left } = savedChat(earlier, "claude");
-        notice(`Claude's own record of this chat was deleted, so it is carrying on from the saved text${left ? `, without ${left} of the older messages because they did not all fit` : ""}. If it needs a file you attached earlier, attach it again.`);
+        notice(`Claude's own record of this chat is gone, or was made before you changed how Claude runs, so it is carrying on from the saved text${left ? `, without ${left} of the older messages because they did not all fit` : ""}. If it needs a file you attached earlier, attach it again.`);
         r = await attempt();
       }
 
@@ -470,8 +507,8 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       const problem = r.error || (!content && !stopped ? `${NAMES[who]} returned an empty answer. Try again.` : "");
       // After the answer: if saving that fails, the draft is still there.
       updateConversation(conversationId, { sdkSessionId: sessionId, sessionCostUsd: carried, draftMd: null, unseen: problem ? "failed" : stopped ? null : "finished" });
-      // The key has no credit left, or this month's budget is used up: ChatGPT can take over, on a plan of its own.
-      const out = r.code === "billing_error" || r.code === OUT_OF_BUDGET;
+      // The key has no credit left, this month's budget is used up, or the plan's limit is reached: ChatGPT can take over, on a plan of its own.
+      const out = r.code === "billing_error" || r.code === OUT_OF_BUDGET || (own && r.code === PLAN_LIMIT);
       if (problem) fail(problem, (out && !conversation.projectId && !!modelChoices().chatgpt) || undefined);
 
       release(); // the answer is saved: the next message may start while the title is still being written
@@ -483,7 +520,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
         if (claude) {
           const t = await askClaude({
             prompt: `Write a title of 3 to 6 words for a conversation that starts like this. No quotes, no ending punctuation.\n\nUser: ${about.slice(0, 1000)}\n\nAssistant: ${withoutHandoffs(content).slice(0, 1000)}`,
-            model: TITLE_MODEL, system: "You write short conversation titles. Reply with the title only.", cwd,
+            model: TITLE_MODEL, system: "You write short conversation titles. Reply with the title only.", own, cwd,
             abort: new AbortController(), chat: false,
           });
           title = t.text.trim().replace(/^["']+|["'.]+$/g, "");
@@ -501,7 +538,10 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
       emit({ type: "end" });
       answerOver(conversation, questionId, turn.abort.signal.aborted);
       // Deleted during the answer or its title: Claude's program may have written on after that.
-      if (!getConversation(conversationId)) rmSync(dataDir("claude", conversationId), { recursive: true, force: true, maxRetries: 5 });
+      if (!getConversation(conversationId)) {
+        rmSync(dataDir("claude", conversationId), { recursive: true, force: true, maxRetries: 5 });
+        await forgetRecord(sessionId);
+      }
     }
   })();
 }

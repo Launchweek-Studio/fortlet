@@ -12,6 +12,7 @@ import { answerApproval, cancelHandoff as cancelRunningHandoff } from "@/lib/orc
 import { carryOnHelper, doItHere, stopHelper } from "@/lib/orchestrator/helpers";
 import { conversationView } from "@/lib/orchestrator/view";
 import { createProject, getProject, mainChat, newProjectChat, projectChats, removeProject, updateProject } from "@/lib/projects";
+import { forgetRecord } from "@/lib/own-claude";
 import { tidyJob } from "@/lib/providers/file-fence";
 
 export async function renameConversation(id: string, title: string) {
@@ -33,6 +34,7 @@ export async function removeConversation(id: string) {
   deleteConversation(conversation.id);
   announceMark(conversation.id); // a deleted chat no longer needs the user
   for (const folder of ["artifacts", "claude", "scratch", "uploads"]) rmSync(dataDir(folder, conversation.id), { recursive: true, force: true, maxRetries: 5 }); // again when Claude's program saves something at that very moment
+  await forgetRecord(conversation.sdkSessionId); // Claude's record, when it is in the folder of the user's own Claude Code
   for (const id of jobs) tidyJob(id, false);
   revalidatePath("/", "layout");
 }

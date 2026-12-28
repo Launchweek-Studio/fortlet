@@ -1,0 +1,15 @@
+#!/bin/sh
+# A stand-in for the user's own Claude Code (claude), for tests. It only says its version and whether it is signed in: answers come from a pretend SDK.
+# Which behaviour it plays is read from a file named "scenario" in the folder it is run from:
+#   ok (signed in with a plan), old (a version that is too old), signed-out, pays-by-use (signed in, but not with a plan)
+scenario=$(cat "$(dirname "$0")/scenario" 2>/dev/null || echo ok)
+env > "$(dirname "$0")/claude-env"
+if [ "$1" = "--version" ]; then
+  [ "$scenario" = "old" ] && echo "2.1.9 (Claude Code)" || echo "2.1.400 (Claude Code)"
+  exit 0
+fi
+case "$scenario" in
+  signed-out) echo '{"loggedIn": false, "authMethod": "none"}'; exit 1 ;;
+  pays-by-use) echo '{"loggedIn": true, "authMethod": "oauth_token"}' ;;
+  *) echo '{"loggedIn": true, "authMethod": "claude.ai", "email": "someone@example.com"}' ;;
+esac

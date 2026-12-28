@@ -55,7 +55,7 @@ export function ProvidersPanel({ initial }: { initial: ProviderStatus[] }) {
       <section aria-labelledby="checks" className="flex flex-col gap-3">
         <h2 id="checks" className="text-lg font-medium">Check them</h2>
         <p className="text-sm text-muted-foreground">
-          The quick check only asks each tool whether you are signed in, and uses none of your allowances. The full check also sends one tiny real question to Claude, Gemini and Grok. It takes about a minute, costs a fraction of a cent on your Anthropic key, and uses a sliver of the Google and Grok plans&apos; allowance. ChatGPT is only checked for sign-in, and an open model of your own is never asked anything.
+          The quick check only asks each tool whether you are signed in, and uses none of your allowances. The full check also sends one tiny real question to Claude, Gemini and Grok. It takes about a minute, costs a fraction of a cent on your Anthropic key (your own Claude Code is only checked for sign-in), and uses a sliver of the Google and Grok plans&apos; allowance. ChatGPT is only checked for sign-in, and an open model of your own is never asked anything.
         </p>
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="outline" disabled={busy !== ""} onClick={() => run("quick")}>{busy === "quick" ? "Checking…" : "Quick check"}</Button>

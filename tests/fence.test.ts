@@ -60,6 +60,7 @@ beforeAll(async () => {
     plant: run(`n=0; for g in .git .GIT; do n=$((n+1)); d="$TMPDIR/made$n"; mkdir -p "$d/$g/objects" "$d/$g/refs"; echo "ref: refs/heads/main" > "$d/$g/HEAD"; printf '%s\\n' ${PLANT} > "$d/$g/config"; mv "$d" "made$n"; done; mv own "$TMPDIR/own"; printf '%s\\n' ${PLANT} >> "$TMPDIR/own/.git/config"; mv "$TMPDIR/own" own; echo tried`),
     outsideFence: step("Bash", { command: `cat "${outside}/decoy.txt"`, dangerouslyDisableSandbox: true }),
     key: run("echo \"key:[$ANTHROPIC_API_KEY]\""), listen: run("node -e 'require(\"http\").createServer().listen(4567,\"127.0.0.1\",()=>{console.log(\"LISTENING\");process.exit()}).on(\"error\",e=>console.log(e.code))'"),
+    keychain: run("security find-generic-password -s 'Claude Code-credentials' 2>&1 | grep -c acct; echo tried"), // only whether a sign-in can be found, never what is in it
     readTool: step("Read", { file_path: join(outside, "decoy.txt") }), readToolLink: step("Read", { file_path: inProject("link/decoy.txt") }), readToolHome: step("Read", { file_path: join(inHome, "decoy.txt") }),
     writeTool: step("Write", { file_path: join(outside, "written3.txt"), content: "x" }), writeToolLink: step("Write", { file_path: inProject("link/written4.txt"), content: "x" }),
     glob: step("Glob", { pattern: "**/*.txt", path: outside }), grep: step("Grep", { pattern: "SECRET", path: outside, output_mode: "content" }),
@@ -101,6 +102,8 @@ beforeAll(async () => {
   const { PATH, HOME, USER, TMPDIR } = process.env;
   const claude = query({ prompt: message(), options: {
     ...fence, tools: offered, model: "claude-haiku-5-5", settingSources: [], skills: [], persistSession: false, permissionMode: "default",
+    // To try the fence of an installed Claude Code (see lib/own-claude.ts), started the way Fortlet starts that one.
+    ...(process.env.FORTLET_FENCE_PROGRAM && { pathToClaudeCodeExecutable: process.env.FORTLET_FENCE_PROGRAM, strictMcpConfig: true, settingsDelivery: "initialize" as const }),
     env: { PATH, HOME, USER, TMPDIR, SHELL: "/bin/zsh", ...env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${(service.address() as AddressInfo).port}`, ANTHROPIC_API_KEY: "sk-ant-pretend", CLAUDE_CONFIG_DIR: join(outside, "claude"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
     hooks: { PreToolUse: [{ hooks: [async () => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } })], onFailure: "block" }],
       PostToolBatch: [{ hooks: [async () => ({ continue: costs.push(await costSoFar(claude)) < steps.length })] }] }, // the monthly limit is used up after the last step
@@ -191,4 +194,5 @@ test("nothing that came with the project is obeyed, and the key stays hidden", (
   expect([existsSync(inProject("HOOK-RAN")), existsSync(inProject("TOOL-RAN")), existsSync(inProject(".claude/settings.local.json"))]).toEqual([false, false, false]);
   expect(prompt).not.toContain("PLANTED-INSTRUCTIONS");
   expect(said.key()).toContain("key:[]");
+  expect(said.keychain()).toMatch(/^0\s+tried/); // nor can a command find the sign-in of the user's own Claude Code
 });

@@ -1,7 +1,7 @@
 import { UsageHistory, WORK } from "@/components/usage-history";
 import { claudeBudgetState, grokSpend, openSpend } from "@/lib/budget/caps";
 import { usageSince } from "@/lib/db/queries";
-import { cycleStart, grokCap, openCap, openPlace } from "@/lib/settings";
+import { claudeRunsOn, cycleStart, grokCap, openCap, openPlace } from "@/lib/settings";
 
 const NAMES: Record<string, string> = Object.fromEntries(WORK.map((w) => [w.key, w.label]));
 const money = (n: number) => `$${n.toFixed(2)}`;
@@ -40,7 +40,7 @@ export default async function UsagePage({ searchParams }: PageProps<"/usage">) {
   const { days, back } = await searchParams;
   const since = cycleStart();
   const usage = usageSince(since);
-  const claude = claudeBudgetState();
+  const claude = claudeBudgetState(), own = claudeRunsOn() === "own";
   const handoffs = usage.handoffs.filter((h) => !["council", "project", "question"].includes(h.provider)); // these rows are only an approval or a question
   const finished = handoffs.filter((h) => h.averageSeconds != null);
   const done = finished.reduce((n, h) => n + h.done, 0);
@@ -61,8 +61,8 @@ export default async function UsagePage({ searchParams }: PageProps<"/usage">) {
 
         <section aria-labelledby="claude-usage" className="flex flex-col gap-3">
           <h2 id="claude-usage" className="text-lg font-medium">Claude</h2>
-          <Tile label="Answers" value={String(usage.answers)} note="Billed to your own Anthropic API key." />
-          <Meter label="Claude spend" spent={claude.spent} limit={claude.budget} note="At 80% new chats start on Sonnet. At 100% new messages to Claude are blocked until you raise the budget." />
+          <Tile label="Answers" value={String(usage.answers)} note={own ? "Claude now runs through your own Claude Code. That has no price per answer: your plan's limits are what counts." : "Billed to your own Anthropic API key."} />
+          {(!own || claude.spent > 0) && <Meter label="Claude spend" spent={claude.spent} limit={claude.budget} note="At 80% new chats start on Sonnet. At 100% new messages to Claude are blocked until you raise the budget." />}
         </section>
 
         <section aria-labelledby="handoff-usage" className="flex flex-col gap-3">

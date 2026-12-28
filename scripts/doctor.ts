@@ -18,19 +18,25 @@ const fileKeys = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) :
 // Not a key, only an address on this Mac. The checks read it the way the app does.
 if (fileKeys.OLLAMA_URL) process.env.OLLAMA_URL ??= fileKeys.OLLAMA_URL;
 
-// The open model the user switched on, if any. Only read, never changed, and a missing or broken database is no reason to stop.
+// What was chosen in Settings. Only read, never changed, and a missing or broken database is no reason to stop.
+function saved(key: string): string | undefined {
+  const db = new Database(dataDir("fortlet.db"), { readonly: true, fileMustExist: true });
+  return (db.prepare("select value from settings where key = ?").get(key) as { value: string } | undefined)?.value;
+}
+function claudeRunsOn(): "key" | "own" {
+  try { return saved("claude_runs_on") === "own" ? "own" : "key"; } catch { return "key"; }
+}
+// The open model the user switched on, if any.
 function chosenOpenModel(): OpenChoice | undefined {
   try {
     if (parse(readFileSync(join(root, "config", "providers.yaml"), "utf8")).providers.open?.enabled === false) return;
-    const db = new Database(dataDir("fortlet.db"), { readonly: true, fileMustExist: true });
-    const saved = (key: string) => (db.prepare("select value from settings where key = ?").get(key) as { value: string } | undefined)?.value;
     const place = saved("open_place") ?? "off", model = saved(`open_model_${place}`);
     return model ? { place, model } : undefined;
   } catch { /* the app was never started, or the file has a mistake the app itself explains */ }
 }
 
 console.log("Fortlet doctor: checking logins and tools (about a minute)...\n");
-const checks = await fullChecks((name) => (fileKeys[name] ?? process.env[name])?.trim() || undefined, chosenOpenModel());
+const checks = await fullChecks((name) => (fileKeys[name] ?? process.env[name])?.trim() || undefined, chosenOpenModel(), claudeRunsOn());
 
 const icon = { ok: "✓", warn: "!", fail: "✗" };
 for (const c of checks) {

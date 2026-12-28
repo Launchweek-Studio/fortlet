@@ -9,6 +9,7 @@ import { setSetting } from "@/lib/db/queries";
 import { MODEL_IDS } from "@/lib/models";
 import { activeOpenModel, loadProvidersConfig, providersProblem } from "@/lib/orchestrator/prompt";
 import { checkFile, lookUp, searchModels, startDownload } from "@/lib/providers/add-model";
+import { ownClaude, PAYS_BY_USE, PLAN } from "@/lib/own-claude";
 import { hostedModels } from "@/lib/providers/hugging-face";
 import { localModels, PlainProblem } from "@/lib/providers/ollama";
 import { forgetProviderStatus } from "@/lib/providers/status";
@@ -17,6 +18,7 @@ import { GUARD_LEVELS, OPEN_PLACES, savedOpenModel, vaultPath } from "@/lib/sett
 export interface Saved { ok: boolean; text: string }
 
 const LABELS: Record<string, string> = {
+  claude_runs_on: "How Claude runs",
   claude_monthly_budget_usd: "Claude monthly budget (a number, 0 or more)",
   grok_monthly_cap_usd: "Grok monthly cap (a number, 0 or more)",
   billing_cycle_start_day: "Billing cycle start day (a whole number from 1 to 28)",
@@ -25,6 +27,7 @@ const LABELS: Record<string, string> = {
   obsidian_vault_path: "Obsidian vault folder",
 };
 const Settings = z.object({
+  claude_runs_on: z.enum(["key", "own"]),
   claude_monthly_budget_usd: z.coerce.number().min(0).max(100_000),
   grok_monthly_cap_usd: z.coerce.number().min(0).max(100_000),
   billing_cycle_start_day: z.coerce.number().int().min(1).max(28),
@@ -44,12 +47,20 @@ export async function saveSettings(_before: Saved | null, form: FormData): Promi
   if (vault && vault !== vaultPath() && (!existsSync(vault) || !statSync(vault).isDirectory())) {
     return { ok: false, text: `Not saved. The Obsidian vault folder was not found: ${s.obsidian_vault_path}` };
   }
-  for (const key of ["claude_monthly_budget_usd", "grok_monthly_cap_usd", "billing_cycle_start_day", "default_model", "grok_path", "obsidian_vault_path"] as const) {
+  for (const key of ["claude_runs_on", "claude_monthly_budget_usd", "grok_monthly_cap_usd", "billing_cycle_start_day", "default_model", "grok_path", "obsidian_vault_path"] as const) {
     setSetting(key, String(s[key]));
   }
   setSetting("ask_before_every_handoff", form.get("ask_before_every_handoff") ? "1" : "0");
+  let text = "Saved.";
+  if (s.claude_runs_on === "own") {
+    const own = await ownClaude();
+    setSetting("own_claude_sign_in", "problem" in own ? "" : own.signIn); // saving is the yes to a sign-in that may cost money, and the words below say so
+    if ("problem" in own) text = `Saved, but Claude cannot answer yet. ${own.words}`;
+    else if (own.signIn !== PLAN) text = `Saved. Please note: ${PAYS_BY_USE} To use your plan, run this in Terminal: claude auth login`;
+  }
+  forgetProviderStatus();
   revalidatePath("/", "layout");
-  return { ok: true, text: "Saved." };
+  return { ok: true, text };
 }
 
 const OpenChoice = z.object({ place: z.enum(["off", ...OPEN_PLACES]), model: z.string().trim().max(300), guard: z.enum(GUARD_LEVELS).optional() });

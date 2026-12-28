@@ -6,12 +6,12 @@ import { ProvidersEditor, SettingsForm } from "@/components/settings-form";
 import { getSetting } from "@/lib/db/queries";
 import { loadProvidersConfig } from "@/lib/orchestrator/prompt";
 import { providerStatus } from "@/lib/providers/status";
-import { askBeforeEveryHandoff, billingCycleStartDay, claudeBudget, grokCap, grokPath, memoryGuard, openCap, openPlace, savedDefaultModel, savedOpenModel } from "@/lib/settings";
+import { askBeforeEveryHandoff, billingCycleStartDay, claudeBudget, claudeRunsOn, grokCap, grokPath, memoryGuard, openCap, openPlace, savedDefaultModel, savedOpenModel } from "@/lib/settings";
 
 const DOT = { ok: "bg-emerald-500", warn: "bg-amber-500", fail: "bg-red-500" };
 // Only whether a key is there. A key's value never leaves the server.
 const KEYS = [
-  { name: "ANTHROPIC_API_KEY", use: "Claude. Fortlet cannot answer without it" },
+  { name: "ANTHROPIC_API_KEY", use: "Claude, unless you choose your own Claude Code below" },
   { name: "XAI_API_KEY", use: "Grok through xAI's paid API: X search, and any Grok job while the Grok tool is missing or signed out (optional)" },
   { name: "HF_TOKEN", use: "The open model on Hugging Face's servers (not needed for a model on this Mac)" },
   { name: "OPENAI_API_KEY", use: "Should not be set, so ChatGPT always runs on your ChatGPT plan" },
@@ -28,7 +28,7 @@ export default async function SettingsPage() {
 
         <section aria-labelledby="logins">
           <h2 id="logins" className="text-lg font-medium">Logins and keys</h2>
-          <p className="mt-1 text-sm text-muted-foreground">You sign in to ChatGPT, Gemini and Grok yourself in Terminal. Keys live in the file .env.local and are never shown here.</p>
+          <p className="mt-1 text-sm text-muted-foreground">You sign in to ChatGPT, Gemini, Grok and Claude Code yourself in Terminal. Keys live in the file .env.local and are never shown here.</p>
           <ul className="mt-3 divide-y rounded-xl border text-sm">
             {status.map((s) => (
               <li key={s.id} className="flex items-baseline gap-2 px-3 py-2">
@@ -53,7 +53,7 @@ export default async function SettingsPage() {
 
         <SettingsForm
           values={{
-            budget: claudeBudget(), cap: grokCap(), cycleDay: billingCycleStartDay(),
+            runsOn: claudeRunsOn(), budget: claudeBudget(), cap: grokCap(), cycleDay: billingCycleStartDay(),
             model: savedDefaultModel(), askFirst: askBeforeEveryHandoff(), grokPath: grokPath(),
             vault: getSetting("obsidian_vault_path") ?? process.env.OBSIDIAN_VAULT_PATH ?? "",
           }}

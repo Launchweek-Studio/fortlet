@@ -6,7 +6,7 @@ import { claudeBudgetState, grokSpend, openSpend } from "@/lib/budget/caps";
 import { recentProviderTrouble } from "@/lib/db/queries";
 import type { ModelLists } from "@/lib/mentions";
 import { onPath } from "@/lib/providers/run-subprocess";
-import { grokCap, openCap, openModel } from "@/lib/settings";
+import { claudeRunsOn, grokCap, openCap, openModel } from "@/lib/settings";
 
 // Names go to a command-line tool as they are, so only plain ones, and never one that looks like a flag.
 const modelName = z.string().regex(/^[a-z\d]([\w.-]*\w)?$/i, "a model name is letters, numbers, dots and dashes");
@@ -94,7 +94,9 @@ export function changingParts(): Parts {
     .map(([name, p]) => `- ${name}: ${!p.enabled ? "DISABLED" : notInstalled(name) ? "NOT INSTALLED on this Mac" : "enabled"}; strengths: ${p.strengths.join(", ")}`)
     .join("\n");
   const claude = claudeBudgetState();
-  const claudeLine = `- Claude (you, on the user's own API key): $${claude.spent.toFixed(2)} of $${claude.budget.toFixed(2)} spent this billing cycle${claude.level === "low" ? ". Running low: be concise and send bulk gathering to Gemini." : ""}`;
+  const claudeLine = claudeRunsOn() === "own"
+    ? "- Claude (you, through the user's own Claude Code): no dollar budget. Your work counts towards the limits of the user's own Claude account, so be sparing with long work"
+    : `- Claude (you, on the user's own API key): $${claude.spent.toFixed(2)} of $${claude.budget.toFixed(2)} spent this billing cycle${claude.level === "low" ? ". Running low: be concise and send bulk gathering to Gemini." : ""}`;
   const grokLine = process.env.XAI_API_KEY?.trim()
     ? `- Grok paid API (real money: used for X search, and for any Grok job while the Grok CLI is missing, signed out or out of quota): $${grokSpend().toFixed(2)} of $${grokCap().toFixed(2)} spent this billing cycle`
     : "- Grok paid API: not set up (no XAI_API_KEY). X search works only if the Grok CLI can do it on the user's plan. If ask_grok reports it cannot, tell the user X search is unavailable and pass on the fix it names.";

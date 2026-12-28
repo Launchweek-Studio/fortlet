@@ -9,7 +9,7 @@ import { xSearchGoesToApi } from "@/lib/providers/grok";
 import { askBeforeEveryHandoff, grokCap, openCap, openModel, openPlace } from "@/lib/settings";
 import { truncateForClaude } from "@/lib/providers/read-results";
 import { PROVIDERS } from "@/lib/providers/registry";
-import { LEAVES_THIS_MAC, type DelegateRequest, type DelegateResult, type ImageArtifact, type ProviderId } from "@/lib/providers/types";
+import { LEAVES_THIS_MAC, type AccessPath, type DelegateRequest, type DelegateResult, type ImageArtifact, type ProviderId } from "@/lib/providers/types";
 import { loadProvidersConfig } from "./prompt";
 import type { Pins } from "@/lib/mentions";
 
@@ -29,7 +29,7 @@ export interface TurnTools {
   mark: (id: string) => void; // puts the card into the answer at this spot
   push: (card: HandoffCard) => void; // sends the card's current state to the page
   progress: (id: string, line: string) => void;
-  secondOpinion: (question: string, signal: AbortSignal) => Promise<{ text: string; error: string; costUsd: number | null }>;
+  secondOpinion: (question: string, signal: AbortSignal) => Promise<{ text: string; error: string; costUsd: number | null; path?: AccessPath }>;
 }
 
 type Outcome = Omit<DelegateResult, "provider" | "durationMs">;
@@ -373,8 +373,8 @@ export function createTeamTools(t: TurnTools) {
             const own = await runHandoff(t, { provider: "claude", mode: "council", brief: a.question }, async (h) => {
               h.onRunning();
               const r = await t.secondOpinion(a.question, h.signal);
-              if (r.error || !r.text) return { ...failed(r.error || "Claude returned an empty answer."), path: "api" };
-              return { ok: true, text: r.text, images: [], citations: [], path: "api", costUsd: r.costUsd ?? undefined };
+              if (r.error || !r.text) return { ...failed(r.error || "Claude returned an empty answer."), path: r.path ?? "api" };
+              return { ok: true, text: r.text, images: [], citations: [], path: r.path ?? "api", costUsd: r.costUsd ?? undefined };
             });
             return own.summary;
           }));
