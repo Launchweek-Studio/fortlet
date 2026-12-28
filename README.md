@@ -8,7 +8,7 @@ You can also switch a chat from Claude to a tool you installed yourself: OpenAI'
 
 *The chats, answers, costs and the poster are made up. Real answers take longer than in the demo: research can take about five minutes. Searching X needs a Grok plan that includes it, or a paid xAI key.*
 
-Claude runs on **your own Anthropic API key**, so you pay Anthropic for what you use. The other teammates are optional. They run on the plans you already have, through each company's own command-line tool, which you sign in to yourself. Fortlet never reads your passwords or login files, and only answers to this Mac (`127.0.0.1`).
+Claude runs on **your own Anthropic API key**, so you pay Anthropic for what you use. It also works with Claude Code, if you have it installed (see [Claude Code instead of a key](#claude-code-instead-of-a-key)). The other teammates are optional. They run on the plans you already have, through each company's own command-line tool, which you sign in to yourself. Fortlet never reads your passwords or login files, and only answers to this Mac (`127.0.0.1`).
 
 Fortlet is an independent open source project. It is not affiliated with or endorsed by Anthropic, OpenAI, Google, xAI, Ollama or Hugging Face. It uses these tools if you install them: Codex, Antigravity, Grok Build and Ollama. It does not come with ChatGPT, Gemini or Grok, and gives nobody access to them: you need your own account with each company. Product names belong to their owners.
 
@@ -26,13 +26,13 @@ Pictures with the same kind of made-up chats. Click one to see it large.
 
 ## What it costs
 
-- **Fortlet is free.** Claude is not: every message is paid from your Anthropic credit. Prices per model: https://platform.claude.com/docs/en/about-claude/pricing. Fable is the dearest of the four Claude models you can pick, about twice the price of Opus, and Haiku is the cheapest. Fortlet starts you on Opus.
+- **Fortlet is free.** Claude is not: with an API key, every message is paid from your Anthropic credit. Prices per model: https://platform.claude.com/docs/en/about-claude/pricing. Fable is the dearest of the four Claude models you can pick, about twice the price of Opus, and Haiku is the cheapest. Fortlet starts you on Opus.
 - **A new copy stops at $20 a month for Claude**, $5 for Grok's paid service and $5 for an open model on Hugging Face. You can change all three in Settings. From 80% of the Claude budget, new chats start on the cheaper Sonnet. At 100%, Claude stops answering until you raise it. ChatGPT and Gemini run on your own plans with them, so they can go on.
 - **Building an app costs much more than a question.** Claude takes many steps for one message then, and each step is paid. Fortlet checks the limit above between the steps, and stops the work when it is used up.
 - **Several answers at once share what is left.** With $20 left, three builds at the same time stop when they have cost about $20 together. All three may then stop halfway, so let one build finish first when little is left. An answer that runs alone can use all of it.
 - **It can still go a little over.** Every answer finishes the step it is in, and may always use $1, so that the last cents of a month do not stop it halfway. With several answers at once, that adds up.
 - **These limits are Fortlet's own count.** An answer that is cut off because you close Fortlet is not counted, although Anthropic still charges for it. For a hard stop, also set a spend limit in your account at https://platform.claude.com.
-- A Claude plan (Pro, Max) cannot be used here: Anthropic does not allow that in other people's apps.
+- **All of this is about the API key.** With your own Claude Code there is no price per answer and no budget in Fortlet: the limits of your own Claude account count then.
 
 ## What you need
 
@@ -40,7 +40,7 @@ Pictures with the same kind of made-up chats. Click one to see it large.
 |---|---|---|
 | A Mac | Built and tested on macOS. On another computer ChatGPT, Gemini, Grok's tool and building in a project do not start, because Fortlet can only limit there what they open on a Mac | |
 | Node 22 or newer | Runs the app (built and tested on Node 24) | https://nodejs.org |
-| An Anthropic API key | Claude, who runs almost everything here | Make an account at https://platform.claude.com, add some credit, then make a key under API keys |
+| An Anthropic API key | Claude, who runs almost everything here | Make an account at https://platform.claude.com, add some credit, then make a key under API keys. Not needed if you choose your own Claude Code |
 
 And, only if you want these teammates:
 
@@ -53,6 +53,23 @@ And, only if you want these teammates:
 | Git, 2.26 or newer | Building in a project: undo is made with it. Many Macs have it already | In Terminal, run `xcode-select --install` |
 
 Each link is that company's own install page. You sign in to each tool yourself, once, and that company's terms apply to what you do with it. Fortlet checks the version before it starts a tool: Codex must be 0.179.0 or newer, Antigravity 1.6.2 or newer and Grok Build 2.0.21 or newer. Those are the ones whose limits were tried (see [Where your words go](#where-your-words-go)). An older one is not started, and the card shows the line that updates it. A tool that is missing or signed out does not stop the app: Claude just works without that teammate and tells you how to fix it.
+
+## Claude Code instead of a key
+
+Fortlet works with Claude Code, if you have it installed. A new copy of Fortlet uses the API key. To change that:
+
+1. Install Claude Code from https://code.claude.com/docs/en/setup, if you do not have it. Fortlet needs version 2.1.345 or newer: `claude update` brings an older one up to date.
+2. Sign in to it yourself, in Terminal: `claude auth login`.
+3. In Fortlet, open Settings, choose "My own Claude Code" under "How Claude runs", and save.
+
+What to know about it:
+
+- **This uses your own Claude plan. Anthropic could change its rules on this.** Anthropic asks makers of apps to use API keys, so this way may stop working one day. The API key way does not depend on it.
+- **Fortlet has no Claude sign-in of its own.** It starts your Claude Code as it is, and never reads, copies or saves its sign-in.
+- **Fortlet never changes from one way to the other by itself.** If your plan's limit is reached, or Claude Code is missing or signed out, Claude stops and says why. Your API key is not passed on to Claude Code.
+- **Claude Code can be signed in without a plan,** to an Anthropic account that pays by use. Fortlet cannot count that money, so it sends nothing until you have pressed "Save settings" with that sign-in, and the Providers page keeps saying so. If you switched on paid extra usage in your Claude account, Claude Code can use that too, and a line under the answer says so.
+- **The limits on what Claude may do are the same.** Your own Claude Code settings, plugins, hooks, skills and connected services stay out. Only rules that your employer put on this Mac or your account still count.
+- **Where the chats are:** Claude Code keeps its own record of these chats in its own folder (`~/.claude`), and deletes old ones after a while. When you delete a chat in Fortlet, its record there goes too.
 
 ## First-time setup
 
@@ -74,7 +91,7 @@ open -e .env.local
 
 - The first line downloads the app's building blocks into this folder. They take about 1.3 GB of disk space. `corepack` comes with Node 22 and 24, so nothing is installed system-wide.
 - **If the first line answers `corepack: command not found`:** Node 25 and newer no longer include it. Run `npm install -g pnpm@latest` once (this is pnpm's own install command, and it does install pnpm for your whole Mac), then run `pnpm install` instead of the first line.
-- The second line makes your own settings file, which other accounts on this Mac cannot open, and the third one opens it. A file you already have is kept. Paste your Anthropic key right after `ANTHROPIC_API_KEY=`, save, and close the window. Treat that file like a password: never share it.
+- The second line makes your own settings file, which other accounts on this Mac cannot open, and the third one opens it. A file you already have is kept. Paste your Anthropic key right after `ANTHROPIC_API_KEY=`, save, and close the window. If you use your own Claude Code, leave it empty. Treat that file like a password: never share it.
 
 ## Start it
 
@@ -92,7 +109,7 @@ If something is missing, this checks everything and prints the exact fix:
 npm run doctor
 ```
 
-It asks Claude, Gemini and Grok one tiny real question each. That costs a fraction of a cent on your Anthropic key and uses a sliver of the Google and Grok plans. For ChatGPT it only checks that you are signed in. Run it when something seems off, not on a schedule.
+It asks Claude, Gemini and Grok one tiny real question each. That costs a fraction of a cent on your Anthropic key and uses a sliver of the Google and Grok plans. For ChatGPT, and for your own Claude Code if you chose that, it only checks that you are signed in. Run it when something seems off, not on a schedule.
 
 ## Update it
 
@@ -177,7 +194,7 @@ In the menu, and in the rest of this page, they go by the names of the AIs behin
 - **Fortlet asks first** when others wrote in the chat before: "ChatGPT will get the text of this chat. Carry on?" Your yes counts for that AI in that chat.
 - **For one message only,** type `@claude`, `@chatgpt` or `@gemini` in such a chat. The next message goes to the one in the menu again.
 - **Less than with Claude:** ChatGPT and Gemini answer here in words only. They make no pictures and cannot bring in other AIs. For that, write `@claude` and the teammate, such as `@claude @chatgpt`, or pick Claude again. `@claude` by itself means that Claude answers alone.
-- **When Claude cannot be paid:** if your Anthropic credit or the monthly limit runs out during an answer, a button offers "Carry on with ChatGPT", if its tool is on this Mac. It sees what Claude already wrote and goes on from there.
+- **When Claude cannot be paid:** if your Anthropic credit, the monthly limit or your Claude plan's limit runs out during an answer, a button offers "Carry on with ChatGPT", if its tool is on this Mac. It sees what Claude already wrote and goes on from there.
 
 ChatGPT and Gemini are only in the menu when their tool is on this Mac.
 
@@ -269,11 +286,11 @@ Fortlet never moves from this Mac to Hugging Face by itself. If the model fails,
 
 ## Keys
 
-Only the first one is needed for normal use. The others turn on more things that cost money:
+Only the first one is needed for normal use, and not even that one with your own Claude Code. The others turn on more things that cost money:
 
 | Line in `.env.local` | What it turns on |
 |---|---|
-| `ANTHROPIC_API_KEY` | Claude. Without it only ChatGPT and Gemini can answer, in a chat where you pick them at the top. |
+| `ANTHROPIC_API_KEY` | Claude. Without it, and without your own Claude Code, only ChatGPT and Gemini can answer, in a chat where you pick them at the top. |
 | `XAI_API_KEY` | Grok through xAI's paid service. Used for X search on accounts where the Grok tool cannot search X, and for any Grok handoff while the Grok tool is signed out or out of quota. It runs without asking while spend is under the Grok monthly cap, and stops at the cap. In two real runs one X search cost $0.47 and $0.75, so a $5 balance is about seven searches. |
 | `HF_TOKEN` | An open model on Hugging Face's servers, if you choose that in Settings. Not needed for a model on this Mac. |
 
@@ -283,7 +300,7 @@ Fortlet uses only the keys in `.env.local`, also when another key is set for you
 
 | Folder or file | What is in it |
 |---|---|
-| `data/` | Everything the app saves: your conversations (`fortlet.db`, and Claude's own record of each one in `claude/`), generated images, attachments, a log per handoff, the copies of your chats (`chat-backups/`) and the copies for undo (`undo/`). Never committed. Copy this folder to back up. The app saves the full location of each picture and attachment, so if you move the project (or restore `data/` somewhere else), pictures and files in old chats stop showing until those saved locations are rewritten (the `path` column of the `artifacts` table in `fortlet.db`). Chats and their text are not affected. |
+| `data/` | Everything the app saves: your conversations (`fortlet.db`, and Claude's own record of each one in `claude/`, unless it ran through your own Claude Code), generated images, attachments, a log per handoff, the copies of your chats (`chat-backups/`) and the copies for undo (`undo/`). Never committed. Copy this folder to back up. The app saves the full location of each picture and attachment, so if you move the project (or restore `data/` somewhere else), pictures and files in old chats stop showing until those saved locations are rewritten (the `path` column of the `artifacts` table in `fortlet.db`). Chats and their text are not affected. |
 | `Fortlet projects` in your home folder | The apps you start with New project, one folder each. |
 | `config/providers.yaml` | The teammate list: who is switched on, what each is good at, and the models you can pick for ChatGPT and Gemini. Editable in Settings. |
 | `prompts/orchestrator.md` | Claude's instructions: when to hand work off, and how to write its answers. Change it to your taste. |
@@ -311,6 +328,8 @@ If `pnpm` works as its own command on your Mac (after `corepack enable pnpm`, or
 
 - **"Claude needs your own Anthropic API key":** put it in `.env.local` as described under "First-time setup", then stop Fortlet with `Ctrl+C` and start it again.
 - **The key was rejected, or could not pay:** check the key and the credit balance at https://platform.claude.com.
+- **"Claude did not start: your Claude Code ...":** run the line in the message in Terminal, such as `claude auth login`, and send your message again.
+- **"Your Claude plan's limit is reached":** wait until the time in the message, or choose the API key under "How Claude runs" in Settings. That costs money per message.
 - **A teammate's dot is red, or a card says "signed out":** open the Providers page. It shows the exact command to run in Terminal.
 - **"... was not started: version ... is older than ...":** run the line on the card in Terminal, such as `codex update`, and ask again.
 - **"Claude did not start ...":** in a project, Claude only starts when the fence is up and a copy for undo is saved. The message says what is missing. Nothing was changed.
