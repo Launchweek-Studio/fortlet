@@ -143,6 +143,7 @@ function startNext(projectId: string) {
     const main = getConversation(job.conversationId)!, model = currentModel(main.model);
     const begun = job.helperChatId ? getMessages(job.helperChatId).length > 0 : false;
     const chatId = job.helperChatId ?? createConversation(model, projectId, job.mode).id;
+    if (!job.helperChatId) updateConversation(chatId, { level: main.level }); // the same Claude, thinking as hard
     updateDelegation(job.id, { helperChatId: chatId });
     try {
       startTurn(chatId, begun ? CARRY_ON : job.brief, begun ? [] : uploadsOf(askedFor(job)?.attachmentsJson ?? null), undefined, { model });

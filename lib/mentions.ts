@@ -71,14 +71,16 @@ export function splitAtNames(text: string, lists: ModelLists): Piece[] {
   return pieces;
 }
 
-// What Claude is told when a message carries mentions. `enabled` lists the teammates that can be handed work, `missing` the ones that are switched on but not installed.
-export function mentionInstruction(tags: Set<MentionTag>, enabled: string[], missing: string[] = [], pins: Pins = {}): string {
+// What Claude is told when a message carries mentions. `enabled` lists the teammates that can be handed work, `missing` the ones that are switched on but not installed, `council` who the user picked for it in this chat (without it: everyone).
+export function mentionInstruction(tags: Set<MentionTag>, enabled: string[], missing: string[] = [], pins: Pins = {}, council?: string[]): string {
   if (tags.size === 0) return "";
   if (tags.has("claude") && tags.size === 1) return "[The user wrote @claude: answer this yourself. No handoffs this turn.]";
   const lines: string[] = [];
   if (tags.has("all")) {
-    lines.push(enabled.length
-      ? `The user wrote @all: run the council tool once with these providers: ${["claude", ...enabled].join(", ")}. Then give your verdict and say where they disagree.`
+    const sits = (name: string) => !council || council.includes(name), members = ["claude", ...enabled].filter(sits);
+    missing = missing.filter(sits);
+    lines.push(members.length > 1
+      ? `The user wrote @all: run the council tool once with these providers: ${members.join(", ")}. Then give your verdict and say where they disagree.`
       : "The user wrote @all, but there is no other AI to ask. Do not run the council tool: answer this yourself, and tell the user.");
     if (missing.length) lines.push(`Not installed on this Mac, so left out: ${missing.join(", ")}. Say so in one line. The Providers page shows how to set them up.`);
   }

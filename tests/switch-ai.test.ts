@@ -218,7 +218,7 @@ describe("when something goes wrong", () => {
     const id = newChat(model);
     const [error] = errorsIn(await send(id, "q"));
     expect(error).toContain(fix);
-    expect(error).toContain("pick another AI at the top of the chat");
+    expect(error).toContain("pick another AI in the menu of the message box");
     expect(getMessages(id)).toHaveLength(1);
     const log = dataDir("logs", `${last(id).id}.log`);
     if (existsSync(log)) expect(readFileSync(log, "utf8")).not.toContain("attempt 2");

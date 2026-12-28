@@ -153,8 +153,10 @@ What Claude can open when it builds an app is explained under "Build an app in a
 ## Using it
 
 - **Just ask.** Claude answers simple things itself and brings in a teammate when it helps. Each handoff shows as a card with the brief Claude wrote, the status, and the result.
-- **Pick who does the work** by typing `@` in the message box: `@chatgpt`, `@gemini`, `@grok`, `@open` (once you have added an open model, see below), `@claude` (Claude alone, no handoffs) or `@all` (a council: everyone answers, Claude gives a verdict and says where they disagreed). To pick a model too, type a colon: `@chatgpt:` and `@gemini:` show the ones you can choose, such as `@gemini:carbon`. The list is in `config/providers.yaml`, and you can change it in Settings when a company brings out a new model. A name that is not on the list is not sent.
-- **Pick who answers** in the menu at the top of a chat: one of four Claude models, or your own Codex or Antigravity tool. You can switch in the middle of a chat. See "Switch to another AI".
+- **Pick who does the work** by writing their name in your message, like "Gemini" or "Neon". Fortlet offers it, and Tab or a click turns it into a small tag with their logo. A name you do not pick stays an ordinary word. Typing `@` shows everyone you can name: `@chatgpt`, `@gemini`, `@grok`, `@open` (once you have added an open model, see below), `@claude` (Claude alone, no handoffs) or `@all` (a council: everyone answers, Claude gives a verdict and says where they disagreed). To pick a model too, type a colon: `@chatgpt:` and `@gemini:` show the ones you can choose, such as `@gemini:carbon`. The list is in `config/providers.yaml`, and you can change it in Settings when a company brings out a new model. A name that is not on the list is not sent.
+- **Pick who answers** in the menu of the message box: one of four Claude models, or your own Codex or Antigravity tool. You can switch in the middle of a chat. See "Switch to another AI".
+- **How hard it thinks.** The same menu has the thinking levels that the chosen model really has. A higher level takes longer and uses more of your plan, or costs more with an API key. Another model starts at its usual level again.
+- **Council.** The same menu can send every message in a chat to several AIs at once. You pick who sits in it. Claude's verdict comes first, with everyone's own answer under it. With three or more, it asks for your OK each time. Name one AI in a message to ask only that one.
 - **Several chats at once.** A chat keeps answering after you leave it, so you can start the next one. The sidebar says how each chat is doing: "Working", "Needs your OK", "New answer" (finished, but you have not looked yet) or "Failed". The browser tab's title counts the chats that need you, such as `(2) Fortlet`. ChatGPT, Gemini, Grok's own tool and your open model each do one job at a time, so when two chats want the same one, the second card says "Waiting in line". Waiting does not use up its time limit.
 - **Side by side.** The switch at the top of a chat shows several chats next to each other, which is made for a big screen. It is off until you turn it on, and this browser remembers it.
   - **Open a chat** by clicking it in the sidebar, or drag it to where you want it. A chat is open in one place at a time: clicking it again brings you to its panel.
@@ -186,7 +188,7 @@ What Claude can open when it builds an app is explained under "Build an app in a
 
 ## Switch to another AI
 
-The menu at the top of a chat decides who answers. In a Claude chat, Claude answers and brings in the others. You can also pick a tool that you installed and signed in to yourself: OpenAI's Codex or Google's Antigravity. Then Fortlet passes your message to that tool and shows its answer, on the plan you have with that company, and Claude does not cost anything for those answers.
+The menu in the message box decides who answers. In a Claude chat, Claude answers and brings in the others. You can also pick a tool that you installed and signed in to yourself: OpenAI's Codex or Google's Antigravity. Then Fortlet passes your message to that tool and shows its answer, on the plan you have with that company, and Claude does not cost anything for those answers.
 
 In the menu, and in the rest of this page, they go by the names of the AIs behind them: ChatGPT for Codex, and Gemini for Antigravity.
 
@@ -302,7 +304,7 @@ Only the first one is needed for normal use, and not even that one with your own
 
 | Line in `.env.local` | What it turns on |
 |---|---|
-| `ANTHROPIC_API_KEY` | Claude. Without it, and without your own Claude Code, only ChatGPT and Gemini can answer, in a chat where you pick them at the top. |
+| `ANTHROPIC_API_KEY` | Claude. Without it, and without your own Claude Code, only ChatGPT and Gemini can answer, in a chat where you pick them in the message box. |
 | `XAI_API_KEY` | Grok through xAI's paid service. Used for X search on accounts where the Grok tool cannot search X, and for any Grok handoff while the Grok tool is signed out or out of quota. It runs without asking while spend is under the Grok monthly cap, and stops at the cap. In two real runs one X search cost $0.47 and $0.75, so a $5 balance is about seven searches. |
 | `HF_TOKEN` | An open model on Hugging Face's servers, if you choose that in Settings. Not needed for a model on this Mac. |
 

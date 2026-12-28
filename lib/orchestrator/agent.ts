@@ -10,7 +10,8 @@ import { acceptedSignIn, claudeRunsOn } from "@/lib/settings";
 import { handoffMarker, withoutHandoffs } from "@/lib/handoff-marker";
 import type { LiveMessage, Mark, Running } from "@/lib/live";
 import { findMentions, mentionInstruction, pickedModels } from "@/lib/mentions";
-import { TITLE_MODEL } from "@/lib/models";
+import { currentModel, TITLE_MODEL } from "@/lib/models";
+import type { ThinkingLevel } from "@/lib/thinking";
 import type { StepView } from "@/lib/undo";
 import { projectChats } from "@/lib/projects";
 import { TIMEOUTS } from "@/lib/providers/types";
@@ -60,7 +61,7 @@ const FRIENDLY: Record<string, string> = {
   overloaded: "Claude is overloaded right now. Try again in a minute.",
   server_error: "Claude's service had a problem. Try again in a minute.",
   invalid_request: "Claude could not accept this message. It may be too long, or have a file it cannot read. Try a shorter message or a new chat.",
-  model_not_found: "This Claude model is not available to your API key. Pick another one at the top of the chat.",
+  model_not_found: "This Claude model is not available to your API key. Pick another one in the menu of the message box.",
   max_output_tokens: "The answer reached its maximum length and stops here. Ask Claude to carry on.",
   account_on_hold: "Your Anthropic account is on hold. Sign in at platform.claude.com to see why.",
   verification_required: "Anthropic wants you to verify your account. Sign in at platform.claude.com and follow the steps there.",
@@ -76,7 +77,7 @@ const FRIENDLY_OWN: Record<string, string> = {
   authentication_failed: "Your Claude Code is not signed in any more, or Anthropic did not accept the sign-in. Run this in Terminal: claude auth login",
   oauth_org_not_allowed: "Your organization does not allow this Claude Code sign-in. Ask whoever manages your Claude account.",
   billing_error: "Anthropic could not bill this to the account your Claude Code is signed in to. Run claude in Terminal to see why.",
-  model_not_found: "This Claude model is not available to your Claude Code. Pick another one at the top of the chat.",
+  model_not_found: "This Claude model is not available to your Claude Code. Pick another one in the menu of the message box.",
   account_on_hold: "Your Claude account is on hold. Sign in at claude.ai to see why.",
   verification_required: "Anthropic wants you to verify your account. Sign in at claude.ai and follow the steps there.",
   [A_KEY]: "Stopped: an Anthropic API key was about to pay for this answer, and you chose your own Claude Code. Run npm run doctor to check it.",
@@ -123,6 +124,7 @@ const ownFolder = () => { const folder = dataDir("scratch", "claude-code"); mkdi
 async function askClaude(o: {
   prompt: string | ClaudeBlock[]; // plain text, or text plus attached images and documents
   model: string; system: string; cwd: string;
+  level?: ThinkingLevel; // for the answers in a chat. Without one it is as hard as the model usually thinks
   own: boolean; // through the user's own Claude Code, instead of on their API key
   onNotice?: (text: string) => void;
   abort: AbortController; resume?: string | null; chat: boolean; onText?: (piece: Piece) => void; onStatus?: (text: string) => void;
@@ -181,6 +183,7 @@ async function askClaude(o: {
       prompt: oneMessage(),
       options: {
         model: o.model,
+        effort: o.level,
         cwd: own?.cwd ?? (mine ? ownFolder() : o.cwd),
         env: { ...(mine ? ownClaudeEnv() : claudeEnv(basename(o.cwd))), ...own?.env }, // both folders are named after the chat
         settingSources: [], // none of the Claude Code settings or CLAUDE.md files on this Mac, and nothing that came with a project
@@ -364,6 +367,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   // What Claude reads: what is different from its instructions by now, what it may have missed, any @mention turned into a plain instruction, the user's words, then the attached files.
   const mentions = findMentions(userText);
   const team = teammates();
+  const level = (model === currentModel(conversation.model) && conversation.level) || undefined; // the level belongs to the model of the chat, not to one that answers a single message
   const { pins } = pickedModels(userText, modelChoices()); // names that are not on the list were refused before this
   const attached = claude && uploads.length ? claudeBlocks(uploads, team.ready.includes("open")) : [];
   const last = earlier.at(-1)?.contentMd ?? "", missing = conversation.projectId ? neverStarted(conversationId, earlier) : missedByClaude(earlier);
@@ -371,7 +375,7 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   const unfinished = missing.length ? savedChat(missing, "claude", why).text : last.endsWith(CUT_OFF) ? `Your last answer was cut off when the app closed, and you have no record of it. The user can see this much of it: ${asData(withoutHandoffs(last))}\n\nTheir new message:` : "";
   const promptFor = (session: string | null, now: Parts): string | ClaudeBlock[] => {
     const missed = role === "main" ? mainChatStart(conversation, earlier, { lookOnly, here: o.here }) : session ? unfinished : savedChat(earlier, "claude").text;
-    const words = [session && changedNote(told, now), missed, conversation.projectId && putBackNote(conversationId, questionId), mentionInstruction(mentions, team.ready, team.missing, pins), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
+    const words = [session && changedNote(told, now), missed, conversation.projectId && putBackNote(conversationId, questionId), mentionInstruction(mentions, team.ready, team.missing, pins, conversation.council?.split(",")), userText || "(See the attached files.)"].filter(Boolean).join("\n\n");
     return attached.length ? [{ type: "text", text: words }, ...attached] : words;
   };
   const claudeAlone = mentions.has("claude") && mentions.size === 1 && role !== "helper"; // a helper needs its report tool, and the brief quotes the user. Otherwise @claude: no handoff tools this turn
@@ -427,10 +431,10 @@ export function startTurn(conversationId: string, userText: string, uploads: Upl
   let carried = sessionId ? conversation.sessionCostUsd ?? 0 : 0; // a continued chat reports its cost so far, earlier answers included
   const newPart = (total: number) => total - (total >= carried ? carried : 0);
   const attempt = async () => {
-    if (!claude) return askOther({ model, conversationId, questionId, earlier, begun, text: userText, uploads, signal: turn.abort.signal, onText: (text) => write({ text }), onStatus: status, onReset: () => { turn.text = ""; emit({ type: "reset" }); } });
+    if (!claude) return askOther({ model, level, conversationId, questionId, earlier, begun, text: userText, uploads, signal: turn.abort.signal, onText: (text) => write({ text }), onStatus: status, onReset: () => { turn.text = ""; emit({ type: "reset" }); } });
     const now = changingParts();
     const r = await askClaude({
-      prompt: promptFor(sessionId, now), model, system: [buildSystemPrompt(now), roleWords(role)].filter(Boolean).join("\n\n"), own, cwd, onNotice: notice, forget: role === "main",
+      prompt: promptFor(sessionId, now), model, level, system: [buildSystemPrompt(now), roleWords(role)].filter(Boolean).join("\n\n"), own, cwd, onNotice: notice, forget: role === "main",
       abort: turn.abort, resume: sessionId, chat: true, team: teamTools,
       building: building && copies && "project" in copies ? { project: copies.project, did: building.did, gate: (toolName, input, ctx) => projectGate(building, toolName, input, ctx) } : undefined,
       // From here on Claude's record has the message with its note, also when the user stops it or the service refuses it (seen with SDK 0.3.354).

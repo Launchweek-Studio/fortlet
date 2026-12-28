@@ -40,6 +40,10 @@ export function teammates() {
   const on = Object.entries(loadProvidersConfig().providers).filter(([name, p]) => name !== "claude" && p.enabled).map(([name]) => name);
   return { ready: on.filter((name) => !notInstalled(name)), missing: on.filter(notInstalled) };
 }
+// The same for the pages. A mistake in the file counts as nobody here: it is explained when a message is sent.
+export function readyTeam(): string[] {
+  try { return teammates().ready; } catch { return []; }
+}
 // The open model that is switched on right now, or null. A mistake in the file counts as off here: it is explained when a message is sent.
 export function activeOpenModel() {
   try { return loadProvidersConfig().providers.open ? openModel() : null; } catch { return null; }

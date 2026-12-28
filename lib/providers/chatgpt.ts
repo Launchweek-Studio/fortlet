@@ -44,7 +44,7 @@ export async function askChatGPT(req: DelegateRequest): Promise<DelegateResult> 
     return runCli({
       taskId: req.taskId,
       cmd: codexProgram().cmd,
-      args: ["exec", "--json", "--skip-git-repo-check", ...codexFence(dir, { pictures: isImage, model: req.model }), "--output-last-message", join(dir, "answer.md"), ...(req.model ? ["--model", req.model] : []), prompt],
+      args: ["exec", "--json", "--skip-git-repo-check", ...codexFence(dir, { pictures: isImage, model: req.model, level: req.level }), "--output-last-message", join(dir, "answer.md"), ...(req.model ? ["--model", req.model] : []), prompt],
       cwd: dir,
       timeoutMs: req.timeoutMs,
       signal: req.signal,
