@@ -28,7 +28,7 @@ export function SharedMemory({ on, folder }: { on: boolean; folder: string }) {
   return (
     <section aria-labelledby="memory-folder" className="flex flex-col gap-3 text-sm">
       <h2 id="memory-folder" className="text-lg font-medium">Memory</h2>
-      <p className="text-muted-foreground">Plain notes about you and your projects that Claude reads when a chat starts, whichever Claude account you use. Say &quot;remember this&quot; in a chat to add one. Claude asks before it keeps anything you did not ask for. Other AIs never get these notes.</p>
+      <p className="text-muted-foreground">Plain notes about you and your projects that Claude reads when a chat starts, whichever Claude account you use. Say &quot;remember this&quot; in a chat to add one. Claude asks before it keeps anything you did not ask for. ChatGPT, Gemini, Grok and open models are not given these notes.</p>
       <label className="flex flex-col gap-1">
         <span className="font-medium">Folder for the notes</span>
         <Input value={place} onChange={(e) => setPlace(e.target.value)} />
