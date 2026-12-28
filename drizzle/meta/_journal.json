@@ -71,6 +71,13 @@
       "when": 1797988274515,
       "tag": "0009_what_claude_was_told",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798464714061,
+      "tag": "0010_main_chat_and_helper_chats",
+      "breakpoints": true
     }
   ]
 }

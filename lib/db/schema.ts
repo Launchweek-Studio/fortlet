@@ -1,4 +1,4 @@
-import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, real, sqliteTable, text, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 
 // All times are milliseconds since 1970.
 
@@ -11,6 +11,8 @@ export const projects = sqliteTable("projects", {
   sitesJson: text("sites_json").notNull().default("[]"), // websites the user lets Claude reach from this project
   leaveOutFrom: integer("leave_out_from"), // files of this many bytes or more are left out of undo: the user's answer when the folder was too big
   undoBytes: integer("undo_bytes").notNull().default(0), // disk space the copies for undo take up
+  mainChatId: text("main_chat_id").references((): AnySQLiteColumn => conversations.id, { onDelete: "set null" }), // the one chat that sends out helper chats. Empty in a project from before there was one, until the user opens it
+  memoryJson: text("memory_json").notNull().default("{}"), // the memory page: { goal, plan, decisions, done } (lib/memory-page.ts)
   createdAt: integer("created_at").notNull(),
 });
 
@@ -60,6 +62,7 @@ export const delegations = sqliteTable("delegations", {
   costEstimated: integer("cost_estimated", { mode: "boolean" }), // true when the real cost is not known: it was not reported, or the call was stopped
   citationsJson: text("citations_json"), // sources the teammate returned, kept so cards survive a reload
   note: text("note"), // why this handoff is waiting for the user's OK
+  helperChatId: text("helper_chat_id").references((): AnySQLiteColumn => conversations.id, { onDelete: "set null" }), // provider "helper" only: the chat that does this job. Empty until it starts
   createdAt: integer("created_at").notNull().default(0),
   startedAt: integer("started_at"),
   finishedAt: integer("finished_at"),

@@ -1,10 +1,10 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, like, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
-import { artifacts, conversations, delegations, messages, settings, type Artifact, type Conversation, type Delegation, type Message } from "./schema";
+import { artifacts, conversations, delegations, fileSteps, messages, settings, type Artifact, type Conversation, type Delegation, type FileStep, type Message } from "./schema";
 import { copyBeforeUpdate, keepDailyCopies } from "./chat-backups";
 import { dataDir } from "../data-dir";
 import { splitAtHandoffs } from "../handoff-marker";
@@ -41,9 +41,9 @@ export const getConversation = (id: string) => db.select().from(conversations).w
 export const getMessages = (conversationId: string) =>
   db.select().from(messages).where(eq(messages.conversationId, conversationId)).orderBy(asc(messages.createdAt)).all();
 
-export function createConversation(model: string, projectId: string | null = null) {
+export function createConversation(model: string, projectId: string | null = null, title = "New chat") {
   const now = Date.now();
-  const row = { id: crypto.randomUUID(), title: "New chat", model, projectId, sdkSessionId: null, createdAt: now, updatedAt: now };
+  const row = { id: crypto.randomUUID(), title, model, projectId, sdkSessionId: null, createdAt: now, updatedAt: now };
   db.insert(conversations).values(row).run();
   return row;
 }
@@ -78,7 +78,7 @@ export function addCost(messageId: string, usd: number) {
 export function addDelegation(d: Pick<Delegation, "id" | "conversationId" | "provider" | "mode" | "brief"> & Partial<Pick<Delegation, "model">>): Delegation {
   const row: Delegation = {
     messageId: null, accessPath: null, model: null, status: "queued", resultText: null, truncated: null, error: null, quotaHit: null,
-    needsLogin: null, costUsd: null, costEstimated: null, citationsJson: null, note: null, createdAt: Date.now(), startedAt: null, finishedAt: null, ...d,
+    needsLogin: null, costUsd: null, costEstimated: null, citationsJson: null, note: null, helperChatId: null, createdAt: Date.now(), startedAt: null, finishedAt: null, ...d,
   };
   db.insert(delegations).values(row).run();
   return row;
@@ -100,6 +100,7 @@ export const getArtifacts = (conversationId: string) => db.select().from(artifac
 
 // What a closed or crashed app left behind: a half-written answer, and handoffs still marked as waiting or working.
 // Nothing is running them any more, so the answer is kept as far as it got and the handoffs are closed.
+// Not a helper chat: that goes on working after the answer that started it (closeLostHelpers in lib/orchestrator/helpers.ts).
 export const CUT_OFF = "*This answer was cut off before it was finished.*";
 // shortcut: the half answer gets the name of the model that was asked, also when a safety stop had already brought in another one. Save the writer with the draft if that ever matters.
 export function closeAbandonedWork(conversationId: string) {
@@ -111,22 +112,39 @@ export function closeAbandonedWork(conversationId: string) {
     attachDelegationsToMessage(placed, addMessage({ conversationId, role: "assistant", contentMd, model: getMessages(conversationId).findLast((m) => m.role === "user")?.model }).id);
   }
   db.update(delegations).set({ status: "cancelled", error: "Fortlet was restarted before this finished.", finishedAt: Date.now() })
-    .where(and(eq(delegations.conversationId, conversationId), inArray(delegations.status, ["queued", "running", "needs_approval"]))).run();
+    .where(and(eq(delegations.conversationId, conversationId), ne(delegations.provider, "helper"), inArray(delegations.status, ["queued", "running", "needs_approval"]))).run();
 }
 export const getArtifact = (id: string) => db.select().from(artifacts).where(eq(artifacts.id, id)).get();
+
+// --- what an answer or an undo did to a project's files (made in lib/undo.ts), as the chat page shows it
+
+export type FileChange = { path: string; change: "new" | "changed" | "deleted" };
+export const LISTED = 200; // changed files named in the chat. The count is always complete
+export const inOrder = [asc(fileSteps.createdAt), asc(sql`rowid`)];
+export const stepsOf = (conversationId: string) => db.select().from(fileSteps).where(eq(fileSteps.conversationId, conversationId)).orderBy(...inOrder).all();
+export interface StepView { id: string; messageId: string; kind: FileStep["kind"]; files: FileChange[]; fileCount: number; notCovered: string[]; createdAt: number; canUndo: boolean; unfinished: boolean }
+export const stepView = (s: FileStep): StepView => ({
+  id: s.id, messageId: s.messageId, kind: s.kind, files: JSON.parse(s.filesJson), fileCount: s.fileCount, notCovered: (JSON.parse(s.notCoveredJson) as string[]).slice(0, LISTED), createdAt: s.createdAt, canUndo: !!s.before, unfinished: !s.after,
+});
+export const stepViews = (conversationId: string) => stepsOf(conversationId).map(stepView);
 
 // A handoff as the chat page shows it: the saved row plus its images and sources.
 export interface HandoffCard extends Omit<Delegation, "citationsJson" | "conversationId"> {
   citations: { title?: string; url: string; date?: string }[];
   imageIds: string[];
+  steps?: StepView[]; // of a helper chat: what it changed in the project's files
 }
 function toCards(rows: Delegation[], files: Artifact[]): HandoffCard[] {
   return rows.map(({ citationsJson, conversationId: _conversation, ...d }) => ({
     ...d,
     citations: citationsJson ? JSON.parse(citationsJson) : [],
     imageIds: files.filter((f) => f.delegationId === d.id && f.kind === "image").map((f) => f.id),
+    ...(d.helperChatId && { steps: stepViews(d.helperChatId) }),
   }));
 }
+// The job a helper chat was made for.
+export const getHelperJob = (chatId: string) => db.select().from(delegations).where(eq(delegations.helperChatId, chatId)).get();
+export const helperChatIds = () => db.select({ id: delegations.helperChatId }).from(delegations).where(isNotNull(delegations.helperChatId)).all().map((d) => d.id!);
 export const getHandoffCards = (conversationId: string) =>
   toCards(getDelegations(conversationId), db.select().from(artifacts).where(eq(artifacts.conversationId, conversationId)).all());
 export function getHandoffCard(id: string): HandoffCard | undefined {
@@ -181,17 +199,17 @@ export function usageSince(since: number) {
     quotaHits: sql<number>`sum(coalesce(${delegations.quotaHit}, 0))`,
     averageSeconds: sql<number | null>`avg(case when ${delegations.status} = 'done' then (${delegations.finishedAt} - ${delegations.startedAt}) / 1000.0 end)`,
     apiSpend: sql<number>`coalesce(sum(case when ${delegations.accessPath} = 'api' then ${delegations.costUsd} end), 0)`,
-  }).from(delegations).where(gte(ranAt, since)).groupBy(delegations.provider).all();
+  }).from(delegations).where(and(gte(ranAt, since), ne(delegations.provider, "helper"))).groupBy(delegations.provider).all(); // a helper chat is Claude itself: its answers count as answers
   const quotaEvents = db.select({ provider: delegations.provider, at: delegations.finishedAt, error: delegations.error }).from(delegations)
     .where(and(eq(delegations.quotaHit, true), gte(ranAt, since))).orderBy(desc(delegations.finishedAt)).limit(20).all();
   return { answers, handoffs, quotaEvents };
 }
 
 // The history at the top of the Usage page: what was done on each day, and which chats used the most. Days are this Mac's own, not UTC.
-// A handoff counts once it ran, so a denied one does not. "council" rows are only the approval step.
+// A handoff counts once it ran, so a denied one does not. "council" rows are only the approval step, and a helper chat is a chat of its own here.
 export function usageHistory(from: number, to: number) {
   const answered = and(gte(messages.createdAt, from), lt(messages.createdAt, to));
-  const ran = and(gte(delegations.startedAt, from), lt(delegations.startedAt, to), ne(delegations.provider, "council"));
+  const ran = and(gte(delegations.startedAt, from), lt(delegations.startedAt, to), notInArray(delegations.provider, ["council", "helper"]));
   const answerDay = sql<string>`date(${messages.createdAt} / 1000, 'unixepoch', 'localtime')`;
   const handoffDay = sql<string>`date(${delegations.startedAt} / 1000, 'unixepoch', 'localtime')`;
   const count = sql<number>`count(*)`;
