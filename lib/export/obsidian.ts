@@ -67,7 +67,7 @@ export function buildNote(
   files: Artifact[],
   embed: (file: Artifact) => string,
 ): string {
-  const real = handoffs.filter((h) => h.provider !== "council" && h.provider !== "project"); // these rows are only the approval step
+  const real = handoffs.filter((h) => h.provider !== "council" && h.provider !== "project" && h.provider !== "memory"); // only the approval step, or a saved note
   const byId = new Map(real.map((h) => [h.id, h]));
   const pictures = (handoffId: string) => files.filter((f) => f.delegationId === handoffId && f.kind === "image").map((f) => `![[${embed(f)}]]`);
 
