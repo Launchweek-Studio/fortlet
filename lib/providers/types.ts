@@ -1,4 +1,6 @@
 // The contract every provider adapter implements. Swapping a provider to its official API later is one file.
+import type { ThinkingLevel } from "@/lib/thinking";
+
 export type ProviderId = "chatgpt" | "gemini" | "grok" | "open";
 export type AccessPath = "plan" | "api" | "local"; // the teammate's own plan, a paid API, or a model running on this Mac
 
@@ -15,6 +17,7 @@ export interface DelegateRequest {
   mainAnswer?: boolean; // ChatGPT and Gemini: this is an answer in a chat, not a handoff. The brief is then the whole prompt, and it gets one try only
   onText?: (delta: string) => void; // Gemini, for a main answer: its words as they arrive
   model?: string; // ChatGPT and Gemini: the model picked with @teammate:name. Without one the tool uses its own default
+  level?: ThinkingLevel; // how hard the picked model thinks: one that it has. Without one it is the usual
   timeoutMs: number;
   signal: AbortSignal;
   onProgress?: (line: string) => void;

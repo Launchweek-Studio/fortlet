@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 import Database from "better-sqlite3";
 import { PRETEND_OLLAMA_PORT } from "../../playwright.config";
 import { handoffMarker } from "@/lib/handoff-marker";
-import { deleteAllChats, row, send, signal, smokeData } from "./several-chats";
+import { deleteAllChats, holds, row, send, signal, smokeData } from "./several-chats";
 import { HOSTED, MODEL, pretendHuggingFace, pretendOllama } from "../pretend-server";
 
 // Only a stand-in ever answers here (tests/pretend-claude.mjs), so nothing costs money or uses your plans.
@@ -20,9 +20,9 @@ test("the app opens, and its pages, the @ menu and the keyboard shortcuts work",
 
   // Typing @ offers the teammates. Tab picks the highlighted one.
   await message.pressSequentially("@gr");
-  await expect(page.getByRole("option", { name: /@grok/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /^Grok/ })).toBeVisible();
   await message.press("Tab");
-  await expect(message).toHaveValue("@grok ");
+  await holds(message, "@grok ");
 
   // Cmd+K (Ctrl+K) jumps to the search box.
   await page.keyboard.press("Control+k");
@@ -43,14 +43,14 @@ test("the @ menu offers single models, and a name that is not on the list is not
   await page.goto("/");
   const message = page.getByRole("textbox", { name: "Message" });
   await message.pressSequentially("@ne");
-  await expect(page.getByRole("option", { name: /@gemini:neon/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /^Neon/ })).toBeVisible();
   await message.press("Tab");
-  await expect(message).toHaveValue("@gemini:neon ");
+  await holds(message, "@gemini:neon ");
 
   await message.fill("@gemini:nope hello");
   await message.press("Enter");
   await expect(page.getByText("There is no model called @gemini:nope")).toBeVisible();
-  await expect(message).toHaveValue("@gemini:nope hello");
+  await holds(message, "@gemini:nope hello");
 });
 
 test("deleting a chat that spent money says how much first, and Keep keeps it, Delete anyway deletes it", async ({ page }) => {
@@ -219,7 +219,7 @@ test("a message that could not be sent goes back into the box, and survives comi
   await message.fill("A long message I do not want to type again");
   await message.press("Enter");
   await expect(page.getByText("Not sent. Check that Fortlet is running.")).toBeVisible();
-  await expect(message).toHaveValue("A long message I do not want to type again");
+  await holds(message, "A long message I do not want to type again");
   await expect(page.getByRole("button", { name: "Remove notes.txt" })).toBeVisible();
   await expect(page.getByText("What can I help with?")).toBeVisible(); // no half-sent message is left in the chat
 
@@ -229,11 +229,11 @@ test("a message that could not be sent goes back into the box, and survives comi
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await asked;
   await page.waitForTimeout(500); // long enough for a refresh to have replaced the page
-  await expect(message).toHaveValue("A long message I do not want to type again");
+  await holds(message, "A long message I do not want to type again");
 
   await page.unrouteAll();
   await page.reload();
-  await expect(message).toHaveValue("A long message I do not want to type again");
+  await holds(message, "A long message I do not want to type again");
 });
 
 test("what is typed while a brand-new chat is being set up stays with that chat", async ({ page }) => {
@@ -254,14 +254,14 @@ test("what is typed while a brand-new chat is being set up stays with that chat"
     });
     await message.fill("First question");
     await message.press("Enter");
-    await expect(message).toHaveValue("");
+    await holds(message, "");
     await message.pressSequentially("Oh and");
     reply();
     await expect(page).toHaveURL(new RegExp(`/c/${id}$`));
-    await expect(message).toHaveValue("Oh and");
+    await holds(message, "Oh and");
     await page.keyboard.press("Control+Shift+O"); // a new chat
     await expect(page).toHaveURL(/127\.0\.0\.1:\d+\/$/);
-    await expect(message).toHaveValue("");
+    await holds(message, "");
   } finally {
     clear();
     db.close();
@@ -273,7 +273,7 @@ test("a browser that refuses to keep unsent text does not break the page", async
   await page.goto("/");
   const message = page.getByRole("textbox", { name: "Message" });
   await message.fill("Still here");
-  await expect(message).toHaveValue("Still here");
+  await holds(message, "Still here");
 });
 
 // --- several chats at once, answered by the stand-in
@@ -422,7 +422,7 @@ test("a chat that is not on screen says it needs the user's OK, and goes on when
     refuse();
     await expect(page.getByText(/A message in another chat was not sent\..*Refused for a test\./)).toBeVisible();
     await row(page, id).click();
-    await expect(message).toHaveValue("Do not lose me");
+    await holds(message, "Do not lose me");
     await page.unrouteAll();
 
     const asking = await send(page, "ask a council");
@@ -442,7 +442,7 @@ test("the open model is off until one is picked in Settings, and the choice stay
   await page.goto("/");
   const db = new Database(join(process.cwd(), "data", "smoke-test", "fortlet.db"));
   const clear = () => db.exec("delete from settings where key like 'open_%'");
-  const message = page.getByRole("textbox", { name: "Message" }), menu = page.getByRole("option", { name: /@open/ });
+  const message = page.getByRole("textbox", { name: "Message" }), menu = page.getByRole("option", { name: /^Open model/ });
   const offered = async () => { await page.goto("/"); await message.fill(""); await message.pressSequentially("@o"); return menu.count(); };
   const ollama = await pretendOllama(PRETEND_OLLAMA_PORT);
   try {

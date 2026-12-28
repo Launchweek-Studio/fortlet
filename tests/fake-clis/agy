@@ -11,6 +11,7 @@ if [ "$1" = "login" ]; then
   echo "Signed in"; exit 0
 fi
 [ "$1" = "--version" ] && { echo "agy 1.6.2 (stand-in for tests)"; exit 0; }
+[ "$1" = "models" ] && { for level in high xhigh medium low; do printf 'gemini-4-neon-%s\tGemini Neon\n' $level; done; printf 'gemini-4-carbon-high\tGemini Carbon\ngemini-4-carbon-low\tGemini Carbon\n'; exit 0; }
 [ "$1" = "usage" ] && { printf 'Gemini Models\tWeekly Limit Remaining\t100%%\t2099-01-01T00:00:00Z\n'; exit 0; }
 printf '%s\n' "$@" > "$(dirname "$0")/agy-args"
 search() { printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"step_index\":$1,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"search_web\",\"tool_info\":{\"name\":\"search_web\",\"parameters\":{\"query\":\"query $1\"}}}}"; }

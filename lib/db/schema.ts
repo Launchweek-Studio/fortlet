@@ -1,4 +1,5 @@
 import { integer, real, sqliteTable, text, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
+import { LEVEL_IDS } from "../thinking";
 
 // All times are milliseconds since 1970.
 
@@ -20,6 +21,8 @@ export const conversations = sqliteTable("conversations", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
   model: text("model").notNull(),
+  level: text("level", { enum: LEVEL_IDS }), // how hard that model thinks here (lib/thinking.ts). Empty: as hard as it usually does
+  council: text("council"), // who sits in the council that every message here goes to, like "claude,chatgpt,gemini". Empty: no council
   projectId: text("project_id").references(() => projects.id), // empty for an ordinary chat, which has no access to files
   sdkSessionId: text("sdk_session_id"),
   sessionCostUsd: real("session_cost_usd"), // the running total Claude last reported for that session, earlier answers included

@@ -12,7 +12,7 @@ export const NAMES: Record<Who, string> = { claude: "Claude", chatgpt: "ChatGPT"
 // An answer without a model is from before models were saved, when only Claude answered.
 export const whoIs = (model: string | null | undefined): Who => OTHERS.find((o) => o === model?.split(":")[0]) ?? "claude";
 // Their tools work outside a project's fence, and undo could not tell their changes from the user's.
-export const ONLY_CLAUDE_BUILDS = "Not sent. In a project only Claude answers. Pick a Claude model at the top of the chat. ChatGPT and Gemini can still help: type @chatgpt or @gemini, and Claude hands them the job.";
+export const ONLY_CLAUDE_BUILDS = "Not sent. In a project only Claude answers. Pick a Claude model in the menu of the message box. ChatGPT and Gemini can still help: type @chatgpt or @gemini, and Claude hands them the job.";
 export const toolModel = (model: string): string | undefined => model.split(":")[1];
 
 export function canBePicked(model: string, lists: ModelLists): boolean {
@@ -48,7 +48,7 @@ export function whoAnswers(text: string, chatModel: string, lists: ModelLists): 
   if (tags.includes("claude")) return { model: "claude" };
   const asked = OTHERS.find((o) => o === tags[0]), models = pickedModels(text, lists).pins[tags[0]] ?? [];
   if (tags.length > 1 || !asked || models.length > 1) {
-    return { problem: `Not sent. In this chat ${NAMES[who]} answers, and only Claude can bring in Grok, your open model or several AIs at once. Add @claude to your message, or pick a Claude model at the top of the chat.` };
+    return { problem: `Not sent. In this chat ${NAMES[who]} answers, and only Claude can bring in Grok, your open model or several AIs at once. Add @claude to your message, or pick a Claude model in the menu of the message box.` };
   }
   if (!lists[asked]) return { problem: `Not sent. ${NAMES[asked]} is not installed on this Mac, or it is turned off in config/providers.yaml. The Providers page shows how to set it up.` };
   return { model: models[0] ? `${asked}:${models[0]}` : asked === who ? chatModel : asked };

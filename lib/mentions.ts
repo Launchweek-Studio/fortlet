@@ -5,7 +5,7 @@ export const MENTIONS = [
   { tag: "gemini", hint: "Hand this to Gemini" },
   { tag: "grok", hint: "Hand this to Grok" },
   { tag: "open", hint: "Hand this to your open model" },
-  { tag: "all", hint: "Ask everyone and compare (council)" },
+  { tag: "all", hint: "Everyone answers, Claude compares" },
   { tag: "claude", hint: "Claude answers alone, no handoffs" },
 ] as const;
 export type MentionTag = (typeof MENTIONS)[number]["tag"];
@@ -35,14 +35,52 @@ export function mentionBeingTyped(text: string, cursor: number): { start: number
   return m ? { start: cursor - m[2].length - 1, typed: m[2].toLowerCase() } : null;
 }
 
-// What Claude is told when a message carries mentions. `enabled` lists the teammates that can be handed work, `missing` the ones that are switched on but not installed.
-export function mentionInstruction(tags: Set<MentionTag>, enabled: string[], missing: string[] = [], pins: Pins = {}): string {
+// The same without the @, for someone who writes a name as part of the sentence ("have ne"). Only a name that is nearly there counts,
+// and "open" and "all" never do: they are ordinary words ("council" is what calls @all). This only offers the name. Nothing changes until it is picked.
+export function nameBeingTyped(text: string, cursor: number, names: string[]): { start: number; typed: string } | null {
+  const word = /(?:^|[\s(])([a-z][\w.-]*)$/i.exec(text.slice(0, cursor))?.[1].toLowerCase();
+  if (!word || /[\w-]/.test(text[cursor] ?? "")) return null; // in the middle of a word
+  const fits = names.some((tag) => { const name = spokenName(tag); return name && (name === word || (word.length > 3 && name.startsWith(word))); });
+  return fits ? { start: cursor - word.length, typed: word } : null;
+}
+export const shortName = (tag: string) => tag.split(":").at(-1)!;
+export const spokenName = (tag: string) => (tag === "all" ? "council" : tag === "open" ? "" : shortName(tag)); // how it is called without the @
+
+const LABELS: Record<MentionTag, string> = { chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", open: "Open model", all: "Council", claude: "Claude" };
+// "gemini:neon" is shown as "Neon", "all" as "Council". Undefined: a model that is not on the list, which stays plain text.
+export function nameLabel(tag: string, lists: ModelLists): string | undefined {
+  const [who, model] = tag.toLowerCase().split(":");
+  if (!model) return LABELS[who as MentionTag];
+  const short = Object.entries(lists[who] ?? {}).find((entry) => entry.some((x) => x.toLowerCase() === model))?.[0];
+  return short && short[0].toUpperCase() + short.slice(1);
+}
+
+// A message as the pieces it is shown in: words, and names that become chips. `tag` is what was written, without the @. Joined again it is the same text.
+export type Piece = { text: string } | { tag: string; label: string };
+export function splitAtNames(text: string, lists: ModelLists): Piece[] {
+  const pieces: Piece[] = [];
+  let from = 0;
+  for (const m of text.matchAll(MENTION)) {
+    const at = m.index + m[1].length, tag = text.slice(at + 1, m.index + m[0].length), label = nameLabel(tag, lists);
+    if (!label) continue;
+    if (at > from) pieces.push({ text: text.slice(from, at) });
+    pieces.push({ tag, label });
+    from = at + 1 + tag.length;
+  }
+  if (from < text.length) pieces.push({ text: text.slice(from) });
+  return pieces;
+}
+
+// What Claude is told when a message carries mentions. `enabled` lists the teammates that can be handed work, `missing` the ones that are switched on but not installed, `council` who the user picked for it in this chat (without it: everyone).
+export function mentionInstruction(tags: Set<MentionTag>, enabled: string[], missing: string[] = [], pins: Pins = {}, council?: string[]): string {
   if (tags.size === 0) return "";
   if (tags.has("claude") && tags.size === 1) return "[The user wrote @claude: answer this yourself. No handoffs this turn.]";
   const lines: string[] = [];
   if (tags.has("all")) {
-    lines.push(enabled.length
-      ? `The user wrote @all: run the council tool once with these providers: ${["claude", ...enabled].join(", ")}. Then give your verdict and say where they disagree.`
+    const sits = (name: string) => !council || council.includes(name), members = ["claude", ...enabled].filter(sits);
+    missing = missing.filter(sits);
+    lines.push(members.length > 1
+      ? `The user wrote @all: run the council tool once with these providers: ${members.join(", ")}. Then give your verdict and say where they disagree.`
       : "The user wrote @all, but there is no other AI to ask. Do not run the council tool: answer this yourself, and tell the user.");
     if (missing.length) lines.push(`Not installed on this Mac, so left out: ${missing.join(", ")}. Say so in one line. The Providers page shows how to set them up.`);
   }

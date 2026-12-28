@@ -106,7 +106,7 @@ export function Sidebar({ conversations, projects }: { conversations: SidebarIte
       } else if (key === "o" && e.shiftKey) {
         e.preventDefault();
         goNew();
-        if (!sideBySide) document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.focus(); // already on a new chat
+        if (!sideBySide) document.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')?.focus(); // already on a new chat
       }
     };
     window.addEventListener("keydown", onKey);

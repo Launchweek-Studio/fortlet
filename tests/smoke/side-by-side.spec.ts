@@ -1,7 +1,7 @@
 // Several chats next to each other. Only the stand-in for Claude answers.
 import { rmSync, writeFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { deleteAllChats, row, send, signal } from "./several-chats";
+import { deleteAllChats, holds, row, send, signal } from "./several-chats";
 
 test.use({ viewport: { width: 1600, height: 900 } });
 test.afterEach(() => deleteAllChats());
@@ -35,7 +35,7 @@ test("the switch puts chats next to each other, each with its own message box, a
   await box(two).pressSequentially("typing on");
   writeFileSync(file, "");
   await expect(two.getByText("So far. And the rest.")).toBeVisible();
-  await expect(box(two)).toHaveValue("typing on");
+  await holds(box(two), "typing on");
   await expect(box(two)).toBeFocused();
   await expect(page).toHaveTitle("Fortlet"); // both are on screen, so nothing is unread
   rmSync(file);
@@ -82,7 +82,7 @@ test("a chat that finishes never takes the typing cursor, and each panel has its
   await expect(c.getByText("You said yes.")).toBeVisible();
   await b.getByRole("button", { name: "Stop" }).click();
   await expect(b.getByRole("button", { name: "Send" })).toBeVisible();
-  await expect(box(b)).toHaveValue("I am here");
+  await holds(box(b), "I am here");
   for (const f of files) { writeFileSync(f, ""); rmSync(f); }
 });
 
@@ -111,7 +111,7 @@ test("drag chats in, move and resize panels with the mouse, and nothing in a pan
   await one.locator("[draggable=true]").first().dragTo(two, { targetPosition: { x: before.width / 2, y: before.height / 2 } });
   await expect.poll(async () => Math.round((await place(one)).x)).toBe(Math.round(before.x));
   await expect(one.getByRole("button", { name: "Remove notes.txt" })).toBeVisible();
-  await expect(box(one)).toHaveValue("not sent yet");
+  await holds(box(one), "not sent yet");
 
   // A chat that is already open is moved, never opened twice.
   await row(page, third).dragTo(one, { targetPosition: { x: 10, y: before.height / 2 } });
@@ -284,7 +284,7 @@ test("nothing unsent is lost when another chat is opened, another layout is chos
   await box(withText(page, "a long draft")).click();
   await page.getByRole("switch", { name: "Side by side" }).click();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("a long draft");
+  await holds(page.getByRole("textbox", { name: "Message" }), "a long draft");
   await page.getByRole("switch", { name: "Side by side" }).click(); // and back: the file waited in its panel
   await expect(page.getByText("a long draft")).toHaveCount(1);
   const waiting = panels(page).filter({ has: page.getByRole("button", { name: "Remove kept.txt" }) });
@@ -313,8 +313,10 @@ test("closing another panel leaves the cursor alone, a short panel keeps its but
 
   await page.setViewportSize({ width: 1600, height: 360 });
   await box(three).fill(Array(30).fill("a line").join("\n"));
-  const send = (await place(three.getByRole("button", { name: "Send" }))), around = await place(three);
-  expect(send.y + send.height).toBeLessThanOrEqual(around.y + around.height);
+  await expect(async () => { // the browser takes a moment to make its window smaller
+    const send = await place(three.getByRole("button", { name: "Send" })), around = await place(three);
+    expect(send.y + send.height).toBeLessThanOrEqual(around.y + around.height);
+  }).toPass({ timeout: 3000 });
   await expect(three.getByRole("heading", { level: 2 })).toBeInViewport();
 
   await page.setViewportSize({ width: 1600, height: 900 });

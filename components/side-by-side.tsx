@@ -19,6 +19,7 @@ import type { HandoffCard } from "@/lib/db/queries";
 import { dividerOf, GAP, panelsOf, place, READY_MADE, SMALLEST, type Divider, type Layout, type Panel, type Side } from "@/lib/layout";
 import type { ModelLists } from "@/lib/mentions";
 import type { ModelId } from "@/lib/models";
+import type { ThinkingLevel } from "@/lib/thinking";
 import type { StepView } from "@/lib/undo";
 import { cn } from "@/lib/utils";
 
@@ -33,7 +34,7 @@ function rearrangeAll(shape: Layout) {
   if (lost) toast(`${lost === 1 ? "One chat no longer has" : `${lost} chats no longer have`} a panel. Nothing was stopped: you find ${lost === 1 ? "it" : "them"} in the sidebar.`, "ok");
 }
 
-export function SideBySide({ titles, defaultModel, banners, openModelOn, modelChoices }: { titles: Record<string, string>; defaultModel: ModelId; banners: Banner[]; openModelOn: boolean; modelChoices: ModelLists }) {
+export function SideBySide({ titles, defaultModel, banners, team, modelChoices }: { titles: Record<string, string>; defaultModel: ModelId; banners: Banner[]; team: string[]; modelChoices: ModelLists }) {
   const state = useSideBySide();
   const area = useRef<HTMLDivElement>(null), canvas = useRef<HTMLDivElement>(null);
   const [room, setSize] = useState<{ w: number; h: number } | null>(null);
@@ -146,7 +147,7 @@ export function SideBySide({ titles, defaultModel, banners, openModelOn, modelCh
             {/* Always in the same order on the page, whatever the arrangement: an element that is moved loses its scroll position and the cursor. */}
             {placed && [...placed.panels].sort((a, b) => (a.panel.id < b.panel.id ? -1 : 1)).map(({ panel: p, x, y, w, h }) => (
               <div key={p.id} hidden={narrow && p.id !== state.active} className="absolute" style={narrow ? { inset: 0 } : { left: x, top: y, width: w, height: h }}>
-                <ChatPanel id={p.id} chat={p.chat} active={p.id === state.active} narrow={narrow} layout={layout} titles={titles} defaultModel={defaultModel} openModelOn={openModelOn} modelChoices={modelChoices} />
+                <ChatPanel id={p.id} chat={p.chat} active={p.id === state.active} narrow={narrow} layout={layout} titles={titles} defaultModel={defaultModel} team={team} modelChoices={modelChoices} />
               </div>
             ))}
             {placed && !narrow && placed.dividers.map((d) => <Handle key={`${d.split}-${d.index}`} divider={d} />)}
@@ -200,11 +201,11 @@ function Handle({ divider: d }: { divider: Divider }) {
   );
 }
 
-interface Loaded { key: string; chat: string | null; model?: string; messages: ChatMessage[]; cards: HandoffCard[]; steps: StepView[]; error?: string; carryOn?: boolean }
+interface Loaded { key: string; chat: string | null; model?: string; level?: ThinkingLevel | null; council?: string | null; messages: ChatMessage[]; cards: HandoffCard[]; steps: StepView[]; error?: string; carryOn?: boolean }
 const empty = (): Loaded => ({ key: crypto.randomUUID(), chat: null, messages: [], cards: [], steps: [] });
 
-const ChatPanel = memo(function ChatPanel({ id, chat, active, narrow, layout, titles, defaultModel, openModelOn, modelChoices }: {
-  id: string; chat: string | null; active: boolean; narrow: boolean; layout: Layout; titles: Record<string, string>; defaultModel: ModelId; openModelOn: boolean; modelChoices: ModelLists;
+const ChatPanel = memo(function ChatPanel({ id, chat, active, narrow, layout, titles, defaultModel, team, modelChoices }: {
+  id: string; chat: string | null; active: boolean; narrow: boolean; layout: Layout; titles: Record<string, string>; defaultModel: ModelId; team: string[]; modelChoices: ModelLists;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(() => (chat ? null : empty()));
   const [problem, setProblem] = useState(false);
@@ -291,13 +292,15 @@ const ChatPanel = memo(function ChatPanel({ id, chat, active, narrow, layout, ti
           key={loaded.key}
           conversationId={here ?? undefined}
           initialModel={loaded.model ?? defaultModel}
+          initialLevel={loaded.level}
+          initialCouncil={loaded.council}
           initialMessages={loaded.messages}
           initialCards={loaded.cards}
           initialSteps={loaded.steps}
           initialError={loaded.error}
           initialCarryOn={loaded.carryOn}
           banners={[]}
-          openModelOn={openModelOn}
+          team={team}
           modelChoices={modelChoices}
           panel={{ id, active, start, end, onStarted: (chat) => flushSync(() => { setLoaded((l) => l && { ...l, chat }); setPanelChat(id, chat); }) /* both at once, or the panel would load the chat again */ }}
         />

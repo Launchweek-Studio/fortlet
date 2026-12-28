@@ -78,6 +78,13 @@
       "when": 1798464714061,
       "tag": "0010_main_chat_and_helper_chats",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798467066598,
+      "tag": "0011_thinking_level_and_council",
+      "breakpoints": true
     }
   ]
 }

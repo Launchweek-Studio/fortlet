@@ -6,6 +6,7 @@
 //   "write <file>: <text>"  makes or changes a file in the folder it works in, once Fortlet allows it (one per line, before any waiting)
 //   "hand over <job>: <what>"  in the main chat of a project: starts a helper chat (one per line). In <what>, ";" stands for a new line
 //   in a helper chat    does what its brief says, runs each "run <command>" (one with "bad" in it fails), and reports back, unless it says "no report"
+//   Fortlet's note to run the council tool (it comes from @all)  runs it, once Fortlet allows it, and gives a verdict
 //   "ask me"            asks a question with buttons
 //   "run out of credit" says "Half of it." and stops because the key has no credit left
 //   "get stopped"       the safety check stops it twice and Opus 4.8 goes on, in the order the real program did it on 2026-12-22;
@@ -20,6 +21,7 @@ const send = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
 const stream = (event) => send({ type: "stream_event", session_id: "pretend", parent_tool_use_id: null, uuid: crypto.randomUUID(), event });
 const says = (text) => stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
 const model = process.argv.find((a) => a.startsWith("--model="))?.slice(8);
+const effort = process.argv.join(" ").match(/--effort[= ](\w+)/)?.[1];
 // One whole message: its words as they arrive, then the message itself, which has the id that can be taken back.
 const wrote = (by, text, extra = {}) => {
   const uuid = crypto.randomUUID();
@@ -77,6 +79,10 @@ async function answer(all) {
     says("So far.");
     while (!existsSync(file)) await new Promise((r) => setTimeout(r, 20));
     if (!over) says(" And the rest.");
+  } else if (text.includes("run the council tool once with these providers:")) {
+    says("I will ask everyone.");
+    await use("council", { question: "Are otters clever?", providers: /these providers: ([\w, ]+)/.exec(text)[1].split(", ") });
+    says("**Yes, they are.** Nobody disagreed.");
   } else if (text.includes("ask a council")) {
     says((await mayI("mcp__fortlet__council", { question: "Are otters clever?", providers: ["claude", "chatgpt", "gemini"] })).behavior === "allow" ? "You said yes." : "You said no.");
   } else if (text.includes("ask me")) {
@@ -97,7 +103,7 @@ async function answer(all) {
     const until = /until (\S+)/.exec(text)?.[1];
     while (until && !existsSync(until)) await new Promise((r) => setTimeout(r, 20));
     if (until) says(" The end.");
-  } else if (text.includes("which model")) says(`Asked for ${model}.`);
+  } else if (text.includes("which model")) says(`Asked for ${model}${effort ? `, thinking ${effort}` : ""}.`);
   else says("A short answer.");
   if (helper && !text.includes("no report") && !over) await use("report_back", { changed: "Visitors can now send you a message from the page.", checks, finished: true, ...(!checks.length && { open: "Nobody has opened the page yet." }) });
   finish();

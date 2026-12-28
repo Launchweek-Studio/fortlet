@@ -4,13 +4,15 @@ import { getConversation, getDelegations } from "@/lib/db/queries";
 import type { Message } from "@/lib/db/schema";
 import { tidyJob } from "@/lib/providers/file-fence";
 import { PROVIDERS } from "@/lib/providers/registry";
+import { levelsOf } from "@/lib/providers/levels";
 import { TIMEOUTS, type DelegateResult } from "@/lib/providers/types";
+import type { ThinkingLevel } from "@/lib/thinking";
 import type { Upload } from "@/lib/uploads";
 import { NAMES, toolModel, whoIs, type Other } from "@/lib/who-answers";
 import { savedChat, toLines } from "./saved-chat";
 
 interface Question {
-  model: string; conversationId: string; questionId: string;
+  model: string; level?: ThinkingLevel; conversationId: string; questionId: string;
   earlier: Message[]; // the chat up to the user's message
   begun: Message[]; // what Claude already wrote as an answer to it, before it had to stop
   text: string; uploads: Upload[]; signal: AbortSignal;
@@ -23,7 +25,7 @@ function promptFor(who: Other, q: Question): string {
 - Answer the user directly, in plain Markdown. Never use em dashes.
 - An @name in a message only says which AI should answer it.
 - Only your words reach the user, never a file or image you make. Do not create or change files, and do not run commands unless the message cannot be answered without one.
-- You cannot bring in other AIs or have an image made from here. Only Claude can. When the message needs that, say so: a Claude model can be picked at the top of the chat.`,
+- You cannot bring in other AIs or have an image made from here. Only Claude can. When the message needs that, say so: a Claude model can be picked in the menu of the message box.`,
     savedChat(q.earlier, who).text || "The user's new message:",
     q.text || "(See the attached files.)",
     q.uploads.length ? `[Files attached to this message, in the current folder: ${q.uploads.map((u) => `./${basename(u.path)} (the user calls it "${u.name}")`).join(", ")}]` : "",
@@ -39,8 +41,9 @@ export async function askOther(q: Question) {
   const status = (text: string) => { if (!q.signal.aborted) q.onStatus(text); };
   const ask = async (): Promise<Pick<DelegateResult, "ok" | "text" | "error">> => {
     try {
+      const level = q.level && (await levelsOf(q.model))?.all.find((l) => l === q.level); // a level this model does not have any more is left out
       return await PROVIDERS[who].ask({
-        taskId: q.questionId, conversationId: q.conversationId, brief: promptFor(who, q), mode: "text", mainAnswer: true, model: toolModel(q.model),
+        taskId: q.questionId, conversationId: q.conversationId, brief: promptFor(who, q), mode: "text", mainAnswer: true, model: toolModel(q.model), level,
         files: q.uploads.map((u) => u.path), timeoutMs: TIMEOUTS.answer, signal: q.signal, onText: say, onProgress: status,
         onRunning: () => status(who === "chatgpt" ? "ChatGPT is thinking… Its answer comes all at once." : `${name} is thinking…`),
       });
@@ -58,5 +61,5 @@ export async function askOther(q: Question) {
     if (live) q.onReset();
     say(r.text);
   }
-  return { text: live, sessionId: undefined, code: "", error: r && !r.ok && !q.signal.aborted ? `${r.error ?? `${name} could not answer.`} You can also pick another AI at the top of the chat.` : "", costUsd: null, tokensIn: null, tokensOut: null };
+  return { text: live, sessionId: undefined, code: "", error: r && !r.ok && !q.signal.aborted ? `${r.error ?? `${name} could not answer.`} You can also pick another AI in the menu of the message box.` : "", costUsd: null, tokensIn: null, tokensOut: null };
 }

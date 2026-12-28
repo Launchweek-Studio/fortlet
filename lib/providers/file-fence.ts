@@ -42,11 +42,11 @@ export function tidyJob(taskId: string, keepLog: boolean) {
 }
 
 // The user's own Codex settings are left out below, because they connect tools that work outside the fence. These lines are kept: which model answers, and where the sign-in is.
-function keptCodexSettings(model?: string): string[] {
+export function keptCodexSettings(model?: string, level?: string): string[] {
   const file = join(homedir(), ".codex", "config.toml");
   const top = existsSync(file) ? readFileSync(file, "utf8").split(/^\s*\[/m)[0] : "";
   const kept = top.match(/^(model|model_reasoning_effort|service_tier|cli_auth_credentials_store)\s*=.+$/gm) ?? [];
-  return kept.filter((line) => !(model && /^model\s*=/.test(line)));
+  return kept.filter((line) => !(model && /^model\s*=/.test(line)) && !(level && line.startsWith("model_reasoning_effort")));
 }
 
 // Codex starts its own picture and file tools from where it is installed, so that place has to be readable for them: Homebrew's folders, npm's folder for it,
@@ -61,7 +61,7 @@ export function codexProgram(): { cmd: string; places: string[] } {
 }
 
 // ChatGPT: macOS itself holds this fence, around every command and file tool. Never add --sandbox: it switches the fence off.
-export function codexFence(folder: string, o: { pictures: boolean; model?: string }): string[] {
+export function codexFence(folder: string, o: { pictures: boolean; model?: string; level?: string }): string[] {
   const dir = resolve(folder), text = JSON.stringify; // a JSON string is a TOML string too
   const closed = [":root", ":tmpdir", ":slash_tmp", "/private/var/tmp"];
   const readable = [
@@ -71,7 +71,8 @@ export function codexFence(folder: string, o: { pictures: boolean; model?: strin
   ];
   const files = [...closed.map((path) => `${text(path)}="deny"`), ...readable.map((path) => `${text(path)}="read"`)].join(",");
   const settings = [
-    ...keptCodexSettings(o.model),
+    ...keptCodexSettings(o.model, o.level),
+    ...(o.level ? [`model_reasoning_effort=${text(o.level)}`] : []),
     'approval_policy="never"',
     'shell_environment_policy.inherit="core"',
     `shell_environment_policy.set={TMPPREFIX=${text(join(dir, ".zsh"))}}`, // zsh needs a place for its temporary files

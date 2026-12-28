@@ -3,15 +3,19 @@
 import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowUp, BookDown, ChevronDown, CornerUpLeft, FileText, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, BookDown, CornerUpLeft, FileText, Paperclip, Square, X } from "lucide-react";
 import { conversationSeen, loadConversation, saveToObsidian } from "@/app/actions";
+import { AiMark, copyWithNames, WithNames } from "@/components/ai-mark";
 import { BANNER_TONE, useFreshOnReturn } from "@/components/notices";
-import { HandoffCardView, TEAM } from "@/components/handoff-card";
+import { CouncilAnswer, councilIn, CouncilTitle } from "@/components/council-answer";
+import { HandoffCardView } from "@/components/handoff-card";
 import { HelperCard } from "@/components/helper-card";
 import { listenLive, runningIn, useMarks } from "@/components/live";
 import { Markdown } from "@/components/markdown";
 import { MemoryButton } from "@/components/memory-page";
 import { StepsAfter, UndoButton } from "@/components/project-files";
+import { MessageBox } from "@/components/message-box";
+import { ModelSwitcher } from "@/components/model-switcher";
 import { ProjectMenu, useProjectOf } from "@/components/projects";
 import { ProviderDots } from "@/components/provider-dots";
 import { QuestionCard } from "@/components/question-card";
@@ -19,18 +23,17 @@ import { holding } from "@/components/side-by-side-state";
 import { SideBySideSwitch } from "@/components/side-by-side-switch";
 import { toast } from "@/components/toaster";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Textarea } from "@/components/ui/textarea";
 import { newChatKey, unsentFiles, unsentText } from "@/components/unsent-text";
 import type { Banner } from "@/lib/budget/caps";
 import type { HandoffCard } from "@/lib/db/queries";
 import { splitAtHandoffs } from "@/lib/handoff-marker";
 import { isAnswering, type LiveMessage, type Running } from "@/lib/live";
-import { MENTIONS, mentionBeingTyped, type ModelLists } from "@/lib/mentions";
-import { MODELS } from "@/lib/models";
+import { findMentions, MENTIONS, type ModelLists } from "@/lib/mentions";
+import { DEFAULT_MODEL } from "@/lib/models";
 import type { TurnEvent } from "@/lib/orchestrator/agent";
+import type { ThinkingLevel } from "@/lib/thinking";
 import type { StepView } from "@/lib/undo";
-import { authorLabel, modelLabel, NAMES, needsOk, okQuestion, OTHERS, safetyLine, whoAnswers, whoIs, type Who } from "@/lib/who-answers";
+import { authorLabel, NAMES, needsOk, okQuestion, safetyLine, whoAnswers, whoIs, type Who } from "@/lib/who-answers";
 
 // previewUrl is set only for a picture that was just attached, until the page next loads it from the server.
 interface Attachment { id: string; name: string; mime: string; previewUrl?: string }
@@ -38,7 +41,7 @@ export interface ChatMessage { id: string; role: "user" | "assistant"; contentMd
 type Cards = Record<string, HandoffCard>;
 const working = (c: HandoffCard) => c.provider !== "helper" && (c.status === "queued" || c.status === "running" || c.status === "needs_approval"); // a helper chat works on its own, so nobody here waits for it
 
-const UserMessage = memo(function UserMessage({ text, attachments }: { text: string; attachments?: Attachment[] }) {
+const UserMessage = memo(function UserMessage({ text, attachments, lists }: { text: string; attachments?: Attachment[]; lists: ModelLists }) {
   return (
     <div className="ml-auto flex max-w-[85%] flex-col items-end gap-2">
       {attachments && attachments.length > 0 && (
@@ -62,28 +65,30 @@ const UserMessage = memo(function UserMessage({ text, attachments }: { text: str
           })}
         </ul>
       )}
-      {text && <div className="whitespace-pre-wrap break-words rounded-2xl bg-muted px-4 py-2">{text}</div>}
+      {text && <div className="whitespace-pre-wrap break-words rounded-2xl bg-muted px-4 py-2" onCopy={copyWithNames}><WithNames text={text} lists={lists} /></div>}
     </div>
   );
 });
 
 // An answer under the name of who wrote it, with each handoff card at the spot where the handoff happened.
 function AssistantMessage({ id, busy, text, model, asked, lists, received, cards, progress, onCard }: { id?: string; busy: boolean; text: string; model?: string | null; asked?: string | null /* who the message went to */; lists: ModelLists; received?: string; cards: Cards; progress: Record<string, string>; onCard: (card: HandoffCard) => void }) {
-  const stopped = safetyLine(asked, model);
+  const stopped = safetyLine(asked, model), parts = splitAtHandoffs(text), council = councilIn(parts, cards);
+  const show = (part: (typeof parts)[number], i: number) => {
+    if ("text" in part) return part.text.trim() ? <Markdown key={i}>{part.text}</Markdown> : null;
+    const card = cards[part.cardId];
+    if (card?.provider === "helper") {
+      if (id && card.messageId && card.messageId !== id) return <p key={part.cardId} className="text-sm text-muted-foreground">{card.mode} went to a helper chat. Its card is further down, where it reported back.</p>;
+      const ahead = Object.values(cards).filter((c) => c.provider === "helper" && c.createdAt < card.createdAt && (c.status === "running" || c.status === "queued")).at(-1);
+      return <HelperCard key={part.cardId} card={card} ahead={ahead?.mode} busy={busy} onChange={onCard} />;
+    }
+    if (card?.provider === "question") return <QuestionCard key={part.cardId} card={card} onChange={onCard} />;
+    return card ? <HandoffCardView key={part.cardId} card={card} progress={progress[part.cardId]} onChange={onCard} /> : null;
+  };
   return (
     <div className="flex flex-col gap-3">
-      <p className="flex items-center gap-2 text-sm font-medium"><span className={`size-2.5 shrink-0 rounded-full ${TEAM[whoIs(model)].dot}`} aria-hidden /> {authorLabel(model, lists)}</p>
-      {splitAtHandoffs(text).map((part, i) => {
-        if ("text" in part) return part.text.trim() ? <Markdown key={i}>{part.text}</Markdown> : null;
-        const card = cards[part.cardId];
-        if (card?.provider === "helper") {
-          if (id && card.messageId && card.messageId !== id) return <p key={part.cardId} className="text-sm text-muted-foreground">{card.mode} went to a helper chat. Its card is further down, where it reported back.</p>;
-          const ahead = Object.values(cards).filter((c) => c.provider === "helper" && c.createdAt < card.createdAt && (c.status === "running" || c.status === "queued")).at(-1);
-          return <HelperCard key={part.cardId} card={card} ahead={ahead?.mode} busy={busy} onChange={onCard} />;
-        }
-        if (card?.provider === "question") return <QuestionCard key={part.cardId} card={card} onChange={onCard} />;
-        return card ? <HandoffCardView key={part.cardId} card={card} progress={progress[part.cardId]} onChange={onCard} /> : null;
-      })}
+      {council ? <CouncilTitle seats={council.seats} author={authorLabel(model, lists)} verdict={council.verdict.length > 0} /> : <p className="flex items-center gap-2 text-sm font-medium"><AiMark ai={whoIs(model)} /> {authorLabel(model, lists)}</p>}
+      {(council?.before ?? parts).map(show)}
+      {council && <CouncilAnswer seats={council.seats} lists={lists} progress={progress}>{council.verdict.length > 0 && council.verdict.map(show)}</CouncilAnswer>}
       {stopped && <p className="text-xs text-muted-foreground">{stopped}</p>}
       {received && <p className="text-xs text-muted-foreground">{received}</p>}
     </div>
@@ -91,7 +96,7 @@ function AssistantMessage({ id, busy, text, model, asked, lists, received, cards
 }
 
 export function Chat(props: {
-  conversationId?: string; initialModel: string; initialMessages: ChatMessage[]; initialCards?: HandoffCard[]; initialSteps?: StepView[]; initialError?: string; initialCarryOn?: boolean; banners: Banner[]; openModelOn: boolean; modelChoices: ModelLists;
+  conversationId?: string; initialModel: string; initialLevel?: ThinkingLevel | null; initialCouncil?: string | null; initialMessages: ChatMessage[]; initialCards?: HandoffCard[]; initialSteps?: StepView[]; initialError?: string; initialCarryOn?: boolean; banners: Banner[]; team: string[] /* who Claude can hand work to right now */; modelChoices: ModelLists;
   // Only as one of several chats on the side by side page. That page shows the status dots and the general notices once, for all of them.
   panel?: { id: string; active: boolean; start: ReactNode; end: ReactNode; onStarted: (conversationId: string) => void };
 }) {
@@ -108,18 +113,18 @@ export function Chat(props: {
   const [notices, setNotices] = useState<string[]>([]); // things that happened during this visit (Claude lost its record of the chat, a note was saved)
   const [status, setStatus] = useState("Thinking…");
   const [input, setInput] = useState("");
-  const [cursor, setCursor] = useState(0);
   const [files, setFiles] = useState<File[]>([]);
-  const [menuIndex, setMenuIndex] = useState(0);
-  const [menuClosedAt, setMenuClosedAt] = useState(-1); // Escape hides the @ menu for the mention being typed
   const [model, setModel] = useState(props.initialModel);
+  const [level, setLevel] = useState(props.initialLevel ?? undefined); // how hard it thinks, when that is not the usual
+  const [seats, setSeats] = useState(props.initialCouncil?.split(",") ?? null), council = whoIs(model) === "claude" ? seats : null; // only Claude can hold a council
   const [writer, setWriter] = useState(model); // who is writing the answer on screen: an @name can differ from the menu
   // Before another company gets the text of this chat, the user says yes once. `then` is what they were doing when it came up.
   const [asking, setAsking] = useState<{ who: Who; then: "send" | "carry on" | { pick: string } } | null>(null);
   const agreed = useRef(new Set<Who>());
   const [lost, setLost] = useState(false); // the connection to Fortlet broke, and is being made again
   const scroller = useRef<HTMLDivElement>(null);
-  const box = useRef<HTMLTextAreaElement>(null);
+  const box = useRef<{ focus: () => void }>(null);
+  const frame = useRef<HTMLFormElement>(null); // the message box with its buttons
   const picker = useRef<HTMLInputElement>(null);
   const stickToBottom = useRef(true);
   const scrolledTo = useRef(0); // the furthest down the chat has been while it followed the end
@@ -242,9 +247,18 @@ export function Chat(props: {
 
   const mustAsk = (who: Who) => !agreed.current.has(who) && needsOk(who, messages);
   function pickModel(next: string) {
+    setSeats(null);
     if (mustAsk(whoIs(next))) return setAsking({ who: whoIs(next), then: { pick: next } });
     setAsking(null);
+    takeModel(next);
+  }
+  function takeModel(next: string) {
+    if (next !== model) setLevel(undefined); // a level belongs to a model
     setModel(next);
+  }
+  function pickCouncil(members: string[]) {
+    if (whoIs(model) !== "claude") pickModel(DEFAULT_MODEL);
+    setSeats(members);
   }
   function sayYes() {
     if (!asking) return;
@@ -252,7 +266,7 @@ export function Chat(props: {
     setAsking(null);
     if (asking.then === "send") void send();
     else if (asking.then === "carry on") void carryOn();
-    else setModel(asking.then.pick);
+    else takeModel(asking.then.pick);
   }
 
   // ChatGPT answers the last message, which could not be paid for with the Anthropic key.
@@ -260,7 +274,7 @@ export function Chat(props: {
     if (streaming !== null) return;
     if (mustAsk("chatgpt")) return setAsking({ who: "chatgpt", then: "carry on" });
     setError("");
-    setModel("chatgpt");
+    takeModel("chatgpt");
     setWriter("chatgpt");
     setStreaming("");
     setStatus("Thinking…");
@@ -273,8 +287,9 @@ export function Chat(props: {
   }
 
   async function send() {
-    const text = input.trim();
-    if ((!text && files.length === 0) || streaming !== null) return;
+    const typed = input.trim();
+    if ((!typed && files.length === 0) || streaming !== null) return;
+    const text = council && !findMentions(typed).size ? `@all ${typed}`.trim() : typed; // in a council chat a message goes to all, unless it names someone
     const answers = whoAnswers(text, model, lists);
     if ("problem" in answers) return setError(answers.problem);
     const who = whoIs(answers.model);
@@ -282,6 +297,8 @@ export function Chat(props: {
     const form = new FormData();
     form.set("text", text);
     form.set("model", model);
+    form.set("level", level ?? "");
+    form.set("council", council?.join(",") ?? "");
     if (agreed.current.has(who)) form.set("agreed", who);
     if (conversationId) form.set("conversationId", conversationId);
     for (const file of files) form.append("files", file);
@@ -316,14 +333,14 @@ export function Chat(props: {
       sending.current = false;
       const reason = e instanceof TypeError ? "Not sent. Check that Fortlet is running. If you attached a file that has since been moved or deleted, remove it and attach it again." : e instanceof Error ? e.message : String(e);
       if (gone.current) { // another chat is open by now: the text waits in this one
-        unsentText.keep(unsent, [text, unsentText.read(unsent)].filter(Boolean).join("\n\n"));
+        unsentText.keep(unsent, [typed, unsentText.read(unsent)].filter(Boolean).join("\n\n"));
         unsentFiles.keep(unsent, [...files, ...unsentFiles.read(unsent)]);
         toast(`A message in another chat was not sent. It is back in that chat's box. ${reason}`);
         return;
       }
       // It never got through: put it back in the box, ahead of anything typed since.
       setMessages((m) => m.filter((x) => x.id !== id));
-      setInput((now) => [text, now].filter(Boolean).join("\n\n"));
+      setInput((now) => [typed, now].filter(Boolean).join("\n\n"));
       setFiles((now) => [...files, ...now]);
       setError(reason);
       setStreaming((conversationId && runningIn(conversationId)?.text) ?? null); // refused because another window was first: that answer goes on
@@ -339,27 +356,12 @@ export function Chat(props: {
     else toast(result.error);
   }
 
-  // The @ menu: who can be mentioned, filtered by what has been typed after the @.
-  const typing = mentionBeingTyped(input, cursor);
-  // Models show once something is typed, after the teammates, found by "gemini:ne" or just "ne".
+  // Who can be named in a message. Single models come after the teammates.
   const alone = whoIs(model) !== "claude"; // ChatGPT or Gemini answers in this chat, and has no team
-  const others = project ? [] : OTHERS.filter((who) => lists[who]); // in a project only Claude answers
   const people = alone
     ? MENTIONS.filter((m) => m.tag === "claude" || (lists[m.tag] && m.tag !== whoIs(model))).map(({ tag }) => ({ tag, hint: "Answers this one message" }))
-    : MENTIONS.filter((m) => m.tag !== "open" || props.openModelOn);
-  const modelMentions = Object.entries(lists).flatMap(([who, models]) => Object.keys(models ?? {}).map((name) => `${who}:${name}`));
-  const options: { tag: string; hint: string }[] = typing && typing.start !== menuClosedAt ? [
-    ...people.filter((m) => m.tag.startsWith(typing.typed)),
-    ...(typing.typed ? modelMentions.filter((tag) => tag.startsWith(typing.typed) || tag.split(":")[1].startsWith(typing.typed)).map((tag) => ({ tag, hint: alone ? "Answers this one message" : "This model only" })) : []),
-  ] : [];
-  const chosen = Math.min(menuIndex, options.length - 1);
-  function pickMention(tag: string) {
-    if (!typing) return;
-    const at = typing.start + tag.length + 2;
-    setInput(`${input.slice(0, typing.start)}@${tag} ${input.slice(cursor)}`);
-    setCursor(at);
-    requestAnimationFrame(() => { box.current?.focus(); box.current?.setSelectionRange(at, at); });
-  }
+    : MENTIONS.filter((m) => m.tag !== "open" || props.team.includes("open"));
+  const single = Object.entries(lists).flatMap(([who, models]) => Object.keys(models ?? {}).map((name) => ({ tag: `${who}:${name}`, hint: alone ? "Answers this one message" : `Hand this to ${NAMES[whoIs(who)]}` })));
 
   const busy = streaming !== null;
   const teamBusy = Object.values(cards).some(working); // a working card is its own status line
@@ -374,32 +376,6 @@ export function Chat(props: {
     >
       <header className={panel ? "flex flex-wrap items-center gap-x-0.5 border-b px-2 py-1" : "flex items-center gap-1 border-b px-3 py-2 pl-12 md:pl-3"}>
         {panel?.start}
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="ghost" />}>
-            {alone ? authorLabel(model, lists) : modelLabel(model, lists)} <ChevronDown className="text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent className="w-60">
-            <DropdownMenuRadioGroup value={model} onValueChange={pickModel}>
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>Claude</DropdownMenuLabel>
-                {MODELS.map((m) => <DropdownMenuRadioItem key={m.id} value={m.id} closeOnClick>{m.label}</DropdownMenuRadioItem>)}
-              </DropdownMenuGroup>
-              {others.length > 0 && (
-                <>
-                  <DropdownMenuSeparator />
-                  <p className="px-1.5 py-1 text-xs text-muted-foreground">These answer on their own. Only Claude has the team and approval cards.</p>
-                </>
-              )}
-              {others.map((who) => (
-                <DropdownMenuGroup key={who}>
-                  <DropdownMenuLabel>{NAMES[who]}</DropdownMenuLabel>
-                  <DropdownMenuRadioItem value={who} closeOnClick>Its usual model</DropdownMenuRadioItem>
-                  {Object.values(lists[who] ?? {}).map((name) => <DropdownMenuRadioItem key={name} value={`${who}:${name}`} closeOnClick>{modelLabel(`${who}:${name}`, lists)}</DropdownMenuRadioItem>)}
-                </DropdownMenuGroup>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
         {project && <ProjectMenu project={project} />}
         {project && <MemoryButton projectId={project.id} small={!!panel} />}
         {project?.mainChatId && !isMain && <Link href={`/c/${project.mainChatId}`} className={buttonVariants({ variant: "ghost" })}><CornerUpLeft className="text-muted-foreground" /> Main chat</Link>}
@@ -443,15 +419,15 @@ export function Chat(props: {
           <div className="flex h-full items-center justify-center px-4 text-center">
             <div>
               <h1 className="text-2xl font-semibold">{project ? `What shall we build in ${project.name}?` : "What can I help with?"}</h1>
-              <p className="mt-2 text-muted-foreground">{isMain ? "This is the main chat of your project: you can stay in it. Claude answers here, sends helper chats to do the bigger jobs, and they report back. You can undo each job." : project ? "Say it in your own words. Claude makes the files and runs what is needed, only in this project's folder, and you can undo it." : alone ? `${NAMES[whoIs(model)]} answers here, on its own.` : "Claude answers, and brings in ChatGPT, Gemini or Grok when they are the better tool."}</p>
-              <p className="mt-1 text-sm text-muted-foreground">{alone ? "Type @ to let another AI answer one message." : "Type @ to pick who does the work."} Attach files with the paperclip.</p>
+              <p className="mt-2 text-muted-foreground">{isMain ? "This is the main chat of your project: you can stay in it. Claude answers here, sends helper chats to do the bigger jobs, and they report back. You can undo each job." : project ? "Say it in your own words. Claude makes the files and runs what is needed, only in this project's folder, and you can undo it." : alone ? `${NAMES[whoIs(model)]} answers here, on its own.` : council ? "Everyone in the council answers each message, and Claude compares the answers. Name one AI to ask only that one." : "Claude answers, and brings in ChatGPT, Gemini or Grok when they are the better tool."}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{alone ? "Write the name of another AI to let it answer one message." : "Write a name, like Gemini, to pick who does the work."} Attach files with the paperclip.</p>
             </div>
           </div>
         ) : (
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6" aria-live={panel && !panel.active ? "off" : "polite"}>
             {messages.map((m, i) => m.role === "user" ? (
               <Fragment key={m.id}>
-                <UserMessage text={m.contentMd} attachments={m.attachments} />
+                <UserMessage text={m.contentMd} attachments={m.attachments} lists={lists} />
                 {project && !(busy && i === messages.length - 1) && <UndoButton steps={steps} question={m.id} disabled={busy} />}
                 {project && !busy && messages[i + 1]?.role !== "assistant" && <StepsAfter steps={steps} question={m.id} disabled={busy} />}
               </Fragment>
@@ -482,30 +458,15 @@ export function Chat(props: {
             <p id={`${unsent}-question`} role="alert">{okQuestion(asking.who, messages)} Carry on?</p>
             <div className="mt-2 flex gap-1">
               <Button size="sm" onClick={sayYes}>Carry on</Button>
-              <Button size="sm" variant="ghost" autoFocus onClick={() => { setAsking(null); box.current?.focus(); }}>Not now</Button>
+              <Button size="sm" variant="ghost" autoFocus onClick={() => { setAsking(null); if (alone) setSeats(null); box.current?.focus(); }}>Not now</Button>
             </div>
           </div>
         )}
         <form
-          className="relative rounded-2xl border bg-card p-2 focus-within:ring-2 focus-within:ring-ring/50"
+          ref={frame}
+          className="rounded-3xl border bg-card p-2 transition-colors focus-within:border-foreground/25"
           onSubmit={(e) => { e.preventDefault(); send(); }}
         >
-          {options.length > 0 && (
-            <ul role="listbox" aria-label="Mention a teammate" className={`absolute bottom-full left-0 z-10 mb-2 w-72 max-w-full overflow-y-auto rounded-xl border bg-popover p-1 text-sm shadow-md ${panel ? "max-h-[45cqh]" : "max-h-80"}`}>
-              {options.map((m, i) => (
-                <li key={m.tag} ref={i === chosen ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined} role="option" aria-selected={i === chosen}>
-                  <button
-                    type="button"
-                    className={`flex w-full items-baseline gap-2 rounded-lg px-2 py-1.5 text-left ${i === chosen ? "bg-accent text-accent-foreground" : ""}`}
-                    onMouseDown={(e) => { e.preventDefault(); pickMention(m.tag); }}
-                    onMouseEnter={() => setMenuIndex(i)}
-                  >
-                    <span className="font-medium">@{m.tag}</span> <span className="text-muted-foreground">{m.hint}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
           {files.length > 0 && (
             <ul className={`mb-2 flex flex-wrap gap-1.5 ${panel ? "max-h-16 overflow-y-auto" : ""}`} aria-label="Files to send">
               {files.map((f, i) => (
@@ -518,31 +479,26 @@ export function Chat(props: {
               ))}
             </ul>
           )}
-          <div className="flex items-end gap-1">
+          <MessageBox
+            ref={box}
+            value={input}
+            onChange={setInput}
+            onSend={send}
+            onFiles={addFiles}
+            names={[...people, ...single]}
+            lists={lists}
+            autoFocus={panel?.active ?? true} // a chat the user is not working in never takes the cursor
+            className={panel ? "max-h-[min(15rem,25cqh)]" : "max-h-60"} // in a short panel the buttons stay visible
+            menuClassName={panel ? "max-h-[45cqh]" : "max-h-80"}
+          />
+          <div className="flex items-center gap-1">
             <input ref={picker} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
-            <Button type="button" variant="ghost" size="icon" aria-label="Attach files" title="Attach images, PDFs, text or code" onClick={() => picker.current?.click()}><Paperclip /></Button>
-            <Textarea
-              ref={box}
-              autoFocus={panel?.active ?? true} // a chat the user is not working in never takes the cursor
-              aria-label="Message"
-              placeholder="Message Fortlet"
-              className={`min-h-10 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent ${panel ? "max-h-[min(15rem,25cqh)]" : "max-h-60"}`} // in a short panel the buttons stay visible
-              value={input}
-              onChange={(e) => { setInput(e.target.value); setCursor(e.target.selectionStart); setMenuIndex(0); }}
-              onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
-              onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
-              onKeyDown={(e) => {
-                if (options.length > 0) {
-                  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setMenuIndex((chosen + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length); return; }
-                  if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickMention(options[chosen].tag); return; }
-                  if (e.key === "Escape") { e.preventDefault(); setMenuClosedAt(typing!.start); return; }
-                }
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
-              }}
-            />
+            <Button type="button" variant="ghost" size="icon" className="rounded-full text-muted-foreground" aria-label="Attach files" title="Attach images, PDFs, text or code" onClick={() => picker.current?.click()}><Paperclip /></Button>
+            <span className="flex-1" />
+            <ModelSwitcher model={model} onPick={pickModel} level={level} onLevel={setLevel} council={council} onCouncil={pickCouncil} lists={lists} team={props.team} onlyClaude={!!project} anchor={frame} onDone={() => box.current?.focus()} />
             {busy
-              ? <Button type="button" size="icon" aria-label="Stop" onClick={stop}><Square /></Button>
-              : <Button type="submit" size="icon" aria-label="Send" disabled={!input.trim() && files.length === 0}><ArrowUp /></Button>}
+              ? <Button type="button" size="icon" className="rounded-full" aria-label="Stop" onClick={stop}><Square /></Button>
+              : <Button type="submit" size="icon" className="rounded-full" aria-label="Send" disabled={!input.trim() && files.length === 0}><ArrowUp /></Button>}
           </div>
         </form>
       </div>

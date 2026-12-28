@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { collectImages, failure } from "./artifacts";
 import { agyFence, limitsProblem, scratchDir } from "./file-fence";
+import { geminiAt } from "./levels";
 import { pageDate, parseCitations } from "./read-results";
 import { classifyFailure, runCli, runSubprocess, withLimit } from "./run-subprocess";
 import type { DelegateRequest, DelegateResult } from "./types";
@@ -97,7 +98,7 @@ export async function askGemini(req: DelegateRequest): Promise<DelegateResult> {
       taskId: req.taskId,
       once: req.mainAnswer,
       cmd: "agy",
-      args: ["-p", prompt, "--print-timeout", `${Math.ceil(req.timeoutMs / 60_000)}m`, ...agyFence(dir), "--output-format", "stream-json", ...(req.model ? ["--model", req.model] : [])],
+      args: ["-p", prompt, "--print-timeout", `${Math.ceil(req.timeoutMs / 60_000)}m`, ...agyFence(dir), "--output-format", "stream-json", ...(req.model ? ["--model", geminiAt(req.model, req.level)!] : [])],
       cwd: dir,
       timeoutMs: req.timeoutMs + 15_000, // let agy's own time limit fire first
       signal: AbortSignal.any([req.signal, runaway.signal, quiet.signal]),

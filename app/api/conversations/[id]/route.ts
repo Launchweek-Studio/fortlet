@@ -6,5 +6,5 @@ import { chatModel, conversationView } from "@/lib/orchestrator/view";
 export async function GET(_req: Request, { params }: RouteContext<"/api/conversations/[id]">) {
   const conversation = getConversation((await params).id);
   if (!conversation) return Response.json({ error: "This chat was deleted." }, { status: 404 });
-  return Response.json({ model: chatModel(conversation), ...conversationView(conversation.id) });
+  return Response.json({ model: chatModel(conversation), level: conversation.level, council: conversation.council, ...conversationView(conversation.id) });
 }

@@ -29,8 +29,8 @@ describe("running a CLI", () => {
     const files = ["app", "components", "lib", "scripts"].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f)).map((f) => join(dir, f)));
     expect(files.length).toBeGreaterThan(60);
     const places = /["'`/]\.(codex|gemini|antigravity|grok|claude|anthropic)\b|\bauth\.json|\.credentials|oauth_creds|find-generic-password/;
-    // In those same folders, and no login: Codex's settings, the pictures it made and how it makes them, Gemini's pictures, and Grok's program.
-    const known = ['homedir(), ".codex", "config.toml"', '"~/.codex/generated_images", "~/.codex/skills/.system"', 'homedir(), ".gemini", "antigravity-cli", "brain"', 'homedir(), ".grok", "bin", "grok"'];
+    // In those same folders, and no login: Codex's settings, its list of models, the pictures it made and how it makes them, Gemini's pictures, and Grok's program.
+    const known = ['homedir(), ".codex", "config.toml"', 'homedir(), ".codex", "models_cache.json"', '"~/.codex/generated_images", "~/.codex/skills/.system"', 'homedir(), ".gemini", "antigravity-cli", "brain"', 'homedir(), ".grok", "bin", "grok"'];
     expect(files.filter((f) => places.test(known.reduce<string>((text, k) => text.replace(k, ""), readFileSync(f, "utf8"))))).toEqual([]);
   });
 
