@@ -7,7 +7,7 @@ export const claudeKey = () => process.env.ANTHROPIC_API_KEY?.trim() || undefine
 // Why Claude cannot be asked anything, or null when there is a key to try.
 export const claudeKeyProblem = (key = claudeKey()) => (key ? keyProblem("ANTHROPIC_API_KEY", key) : NO_KEY);
 
-// Claude runs on the user's own API key and on nothing else: Anthropic does not let other people's apps use a Claude plan.
+// In this way Claude runs on the user's own API key and on nothing else. The other way, through their own Claude Code, is in own-claude.ts.
 // Without a key this must throw, because Claude's program would then quietly use any Claude sign-in it finds on this Mac.
 // `folder` is where that program keeps its settings and its own record of the chat: one per chat, so both go when the chat is deleted.
 export function claudeEnv(folder: string, key = claudeKey()): Record<string, string> {

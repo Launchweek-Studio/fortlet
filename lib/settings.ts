@@ -11,6 +11,10 @@ const amount = (raw: string, fallback: number) => {
 };
 
 export const claudeBudget = () => amount(read("claude_monthly_budget_usd", "CLAUDE_MONTHLY_BUDGET_USD"), 20);
+// "key": the user's Anthropic API key. "own": the Claude Code program they installed and signed in to. Only the user changes this, never a failure.
+export const claudeRunsOn = (): "key" | "own" => (read("claude_runs_on") === "own" ? "own" : "key");
+// How their Claude Code was signed in when they last saved Settings. Another sign-in that may cost money needs a new yes.
+export const acceptedSignIn = () => read("own_claude_sign_in");
 export const grokCap = () => amount(read("grok_monthly_cap_usd", "GROK_MONTHLY_CAP_USD"), 5);
 export const askBeforeEveryHandoff = () => read("ask_before_every_handoff") === "1";
 // "auto": try the Grok CLI (plan) first, then the paid API. "api": always the paid API for X search.

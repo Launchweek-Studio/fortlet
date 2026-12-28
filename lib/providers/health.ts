@@ -2,6 +2,7 @@
 // Used by "npm run doctor" and by the Providers page. Nothing here touches the database.
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { claudeEnv, claudeKeyProblem } from "../claude-key";
+import { ownClaude, PAYS_BY_USE, PLAN } from "../own-claude";
 import { agyFence, asOwnProject, GROK_FENCE, grokProgram, limitsProblem } from "./file-fence";
 import { hubUrl } from "./hugging-face";
 import { ollamaVersion, PlainProblem } from "./ollama";
@@ -118,6 +119,13 @@ async function checkClaude(key: KeyReader): Promise<Check[]> {
     : fail(name, WORDS[r.error] ?? (r.error || `Claude was about to use "${r.source}", not the key`), "Check the key and the credit balance at https://platform.claude.com, then update .env.local")];
 }
 
+// Only asks the program itself: nothing of the user's limits is used.
+async function checkOwnClaude(): Promise<Check[]> {
+  const name = "Claude (your own Claude Code)", r = await ownClaude();
+  if ("problem" in r) return [fail(name, r.problem, r.fix)];
+  return [r.signIn === PLAN ? ok(name, "installed, new enough and signed in with your Claude plan (it was not asked anything)") : warn(name, PAYS_BY_USE, "claude auth login   (to use your plan)")];
+}
+
 async function checkCodex(): Promise<Check[]> {
   const name = "ChatGPT (Codex CLI)";
   const v = await sh("codex", ["--version"]);
@@ -227,6 +235,6 @@ export async function checkOpenModel(open: OpenChoice | null | undefined, key: K
 
 export const envKey: KeyReader = (name) => process.env[name]?.trim() || undefined;
 
-export async function fullChecks(key: KeyReader = envKey, openModel?: OpenChoice | null): Promise<Check[]> {
-  return (await Promise.all([checkBasics(), checkClaude(key), checkCodex(), checkAgy(), checkGrok(key), checkOpenModel(openModel, key), checkKeys(key)])).flat();
+export async function fullChecks(key: KeyReader = envKey, openModel?: OpenChoice | null, claude: "key" | "own" = "key"): Promise<Check[]> {
+  return (await Promise.all([checkBasics(), claude === "own" ? checkOwnClaude() : checkClaude(key), checkCodex(), checkAgy(), checkGrok(key), checkOpenModel(openModel, key), checkKeys(key)])).flat();
 }

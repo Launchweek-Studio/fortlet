@@ -1,7 +1,8 @@
 import { claudeKeyProblem } from "@/lib/claude-key";
+import { ownClaudeMissing } from "@/lib/own-claude";
 import { claudeSpendSince, dearestAnswerSince, paidSpendSince } from "@/lib/db/queries";
 import type { ModelId } from "@/lib/models";
-import { claudeBudget, cycleStart, grokCap, openCap, savedDefaultModel } from "@/lib/settings";
+import { claudeBudget, claudeRunsOn, cycleStart, grokCap, openCap, savedDefaultModel } from "@/lib/settings";
 
 // Money spent since the billing cycle began.
 export const claudeSpend = () => claudeSpendSince(cycleStart());
@@ -40,6 +41,7 @@ export function claudeBudgetState(beingWritten = 0) {
 // New chats start on this model. Past 80% of the budget that is Sonnet, to stretch what is left.
 export function effectiveDefaultModel(): ModelId {
   const saved = savedDefaultModel();
+  if (claudeRunsOn() === "own") return saved; // the budget is only for the API key
   return claudeBudgetState().level !== "ok" && (saved === "claude-fable-5-2" || saved === "claude-opus-5-6") ? "claude-sonnet-5-6" : saved;
 }
 
@@ -58,6 +60,7 @@ export function budgetUsedUp(beingWritten = 0): string | null {
 
 // Why a new message may not be sent right now, or null. `costs`: what each answer that is being written at this moment has cost so far.
 export function turnBlockedReason(costs: number[] = []): string | null {
+  if (claudeRunsOn() === "own") return ownClaudeMissing();
   const noKey = claudeKeyProblem();
   if (noKey) return noKey;
   const s = claudeBudgetState(sum(costs)), others = costs.length, expected = expectedAnswerUsd();
@@ -75,6 +78,6 @@ export function banners(): Banner[] {
   const s = claudeBudgetState();
   const blocked = turnBlockedReason();
   if (blocked) out.push({ tone: "stop", text: blocked });
-  else if (s.level === "low") out.push({ tone: "warn", text: `Claude has used $${s.spent.toFixed(2)} of this cycle's $${s.budget.toFixed(2)} budget. New chats now start on Sonnet to stretch what is left.` });
+  else if (s.level === "low" && claudeRunsOn() === "key") out.push({ tone: "warn", text: `Claude has used $${s.spent.toFixed(2)} of this cycle's $${s.budget.toFixed(2)} budget. New chats now start on Sonnet to stretch what is left.` });
   return out;
 }

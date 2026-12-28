@@ -6,6 +6,7 @@ import { and, asc, eq, isNull, notExists } from "drizzle-orm";
 import { dataDir } from "./data-dir";
 import { createConversation, db } from "./db/queries";
 import { conversations, messages, projects, type Project } from "./db/schema";
+import { forgetRecord } from "./own-claude";
 
 // Tests point FORTLET_PROJECTS_DIR at a throwaway folder.
 export const projectsHome = () => process.env.FORTLET_PROJECTS_DIR || join(homedir(), "Fortlet projects");
@@ -103,11 +104,13 @@ export function openFolder(picked: string): Project {
 export async function removeProject(id: string) {
   const leaveLine = await takeTurn(id); // Fortlet may still be cleaning up its copies after the last answer
   try {
+    const records = db.select({ session: conversations.sdkSessionId }).from(conversations).where(eq(conversations.projectId, id)).all();
     db.transaction((tx) => {
       // Claude keeps its own record of a chat per folder, so the next message starts from the text saved here.
       tx.update(conversations).set({ projectId: null, sdkSessionId: null, sessionCostUsd: null }).where(eq(conversations.projectId, id)).run();
       tx.delete(projects).where(eq(projects.id, id)).run();
     });
+    for (const { session } of records) await forgetRecord(session);
     for (const path of [undoFolder(id), beforeCommandsFile(id), tempFolder(id)]) rmSync(path, { recursive: true, force: true });
   } finally { leaveLine(); }
 }
