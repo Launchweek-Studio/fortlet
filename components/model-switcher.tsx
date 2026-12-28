@@ -97,9 +97,10 @@ function Menu({ model, onPick, levels, chosenLevel, onLevel, lists, onlyClaude, 
           {(["stars", ...AIS] as const).map((x) => {
             const name = x === "stars" ? "Favourites" : NAMES[x], away = x !== "stars" && (!here(x) || !!trouble(x));
             return (
-              <label key={x} title={name} className={cn(railItem, x === "stars" && "mb-1 h-12 w-full rounded-none border-b hover:bg-transparent hover:text-foreground has-focus-visible:ring-inset")}>
+              <label key={x} title={away ? `${name}, not ready` : name} className={cn(railItem, x === "stars" && "mb-1 h-12 w-full rounded-none border-b hover:bg-transparent hover:text-foreground has-focus-visible:ring-inset")}>
                 <input type="radio" name={`${id}-ai`} className="peer sr-only" checked={place === x && !words} onChange={() => go(x)} aria-label={away ? `${name}, not ready` : name} />
-                {x === "stars" ? <Star className="size-4.5 peer-checked:fill-current peer-checked:text-foreground" aria-hidden /> : <AiMark ai={x} className={cn("size-5", away && "opacity-35 grayscale")} />}
+                {x === "stars" ? <Star className="size-4.5 peer-checked:fill-current peer-checked:text-foreground" aria-hidden /> : <AiMark ai={x} className="size-5" />}
+                {away && <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full border border-muted-foreground" />}
                 <span aria-hidden className="absolute inset-y-2.5 -right-[9px] w-0.5 rounded-full bg-foreground opacity-0 peer-checked:opacity-100" />
               </label>
             );
@@ -142,7 +143,7 @@ function Menu({ model, onPick, levels, chosenLevel, onLevel, lists, onlyClaude, 
                 onMouseMove={() => i !== at && setIndex(i)}
                 onClick={() => onPick(m)}
               >
-                <AiMark ai={whoIs(m)} className={cn(wrong && "opacity-50")} />
+                <AiMark ai={whoIs(m)} />
                 <span className="truncate">{shortLabel(m, lists)}</span>
                 {m === whoIs(m) && <span className="truncate text-muted-foreground">its usual model</span>}
                 {m === model && <Check className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
