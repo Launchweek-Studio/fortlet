@@ -2,10 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import Link from "next/link";
 import { OpenModelForm } from "@/components/open-model-form";
+import { SharedMemory } from "@/components/shared-memory";
 import { ProvidersEditor, SettingsForm } from "@/components/settings-form";
 import { getSetting } from "@/lib/db/queries";
 import { loadProvidersConfig } from "@/lib/orchestrator/prompt";
 import { providerStatus } from "@/lib/providers/status";
+import { memoryFolder, memoryOn, suggestedFolder } from "@/lib/shared-memory";
 import { askBeforeEveryHandoff, billingCycleStartDay, claudeBudget, claudeRunsOn, grokCap, grokPath, memoryGuard, openCap, openPlace, savedDefaultModel, savedOpenModel } from "@/lib/settings";
 
 const DOT = { ok: "bg-emerald-500", warn: "bg-amber-500", fail: "bg-red-500" };
@@ -58,6 +60,8 @@ export default async function SettingsPage() {
             vault: getSetting("obsidian_vault_path") ?? process.env.OBSIDIAN_VAULT_PATH ?? "",
           }}
         />
+
+        <SharedMemory on={memoryOn()} folder={memoryFolder() || suggestedFolder()} />
 
         <OpenModelForm place={openPlace()} models={{ mac: savedOpenModel("mac"), huggingface: savedOpenModel("huggingface") }} cap={openCap()} guard={memoryGuard()} hasToken={!!process.env.HF_TOKEN?.trim()} />
 
