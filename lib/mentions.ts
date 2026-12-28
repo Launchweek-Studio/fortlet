@@ -5,7 +5,7 @@ export const MENTIONS = [
   { tag: "gemini", hint: "Hand this to Gemini" },
   { tag: "grok", hint: "Hand this to Grok" },
   { tag: "open", hint: "Hand this to your open model" },
-  { tag: "all", hint: "Ask everyone and compare (council)" },
+  { tag: "all", hint: "Everyone answers, Claude compares" },
   { tag: "claude", hint: "Claude answers alone, no handoffs" },
 ] as const;
 export type MentionTag = (typeof MENTIONS)[number]["tag"];
@@ -36,17 +36,18 @@ export function mentionBeingTyped(text: string, cursor: number): { start: number
 }
 
 // The same without the @, for someone who writes a name as part of the sentence ("have ne"). Only a name that is nearly there counts,
-// and "open" and "all" never do: they are ordinary words. This only offers the name. Nothing changes until it is picked.
+// and "open" and "all" never do: they are ordinary words ("council" is what calls @all). This only offers the name. Nothing changes until it is picked.
 export function nameBeingTyped(text: string, cursor: number, names: string[]): { start: number; typed: string } | null {
   const word = /(?:^|[\s(])([a-z][\w.-]*)$/i.exec(text.slice(0, cursor))?.[1].toLowerCase();
   if (!word || /[\w-]/.test(text[cursor] ?? "")) return null; // in the middle of a word
-  const fits = names.some((tag) => { const name = shortName(tag); return !["open", "all"].includes(tag) && (name === word || (word.length > 3 && name.startsWith(word))); });
+  const fits = names.some((tag) => { const name = spokenName(tag); return name && (name === word || (word.length > 3 && name.startsWith(word))); });
   return fits ? { start: cursor - word.length, typed: word } : null;
 }
 export const shortName = (tag: string) => tag.split(":").at(-1)!;
+export const spokenName = (tag: string) => (tag === "all" ? "council" : tag === "open" ? "" : shortName(tag)); // how it is called without the @
 
-const LABELS: Record<MentionTag, string> = { chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", open: "Open model", all: "Everyone", claude: "Claude" };
-// "gemini:neon" is shown as "Neon", "all" as "Everyone". Undefined: a model that is not on the list, which stays plain text.
+const LABELS: Record<MentionTag, string> = { chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", open: "Open model", all: "Council", claude: "Claude" };
+// "gemini:neon" is shown as "Neon", "all" as "Council". Undefined: a model that is not on the list, which stays plain text.
 export function nameLabel(tag: string, lists: ModelLists): string | undefined {
   const [who, model] = tag.toLowerCase().split(":");
   if (!model) return LABELS[who as MentionTag];

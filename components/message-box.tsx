@@ -3,7 +3,7 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type Ref } from "react";
 import { AiMark } from "@/components/ai-mark";
 import { chipBeside, drawText, putCursor, readText } from "@/components/message-text";
-import { mentionBeingTyped, nameBeingTyped, nameLabel, shortName, type ModelLists } from "@/lib/mentions";
+import { mentionBeingTyped, nameBeingTyped, nameLabel, shortName, spokenName, type ModelLists } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
 
 interface Moment { text: string; cursor: number }
@@ -115,8 +115,8 @@ export function MessageBox({ ref, value, onChange, onSend, onFiles, names, lists
   }, []);
 
   const options = !offer ? [] : names.filter(({ tag }) => offer.at
-    ? tag.startsWith(offer.typed) || (offer.typed !== "" && shortName(tag).startsWith(offer.typed))
-    : tag !== "open" && tag !== "all" && shortName(tag).startsWith(offer.typed)).filter(({ tag }) => !tag.includes(":") || offer.typed !== "");
+    ? tag.startsWith(offer.typed) || (offer.typed !== "" && (shortName(tag).startsWith(offer.typed) || spokenName(tag).startsWith(offer.typed)))
+    : spokenName(tag).startsWith(offer.typed)).filter(({ tag }) => !tag.includes(":") || offer.typed !== "");
   const chosen = Math.min(index, options.length - 1);
   function pick(tag: string) {
     if (!offer) return;
