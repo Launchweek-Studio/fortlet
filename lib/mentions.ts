@@ -35,6 +35,41 @@ export function mentionBeingTyped(text: string, cursor: number): { start: number
   return m ? { start: cursor - m[2].length - 1, typed: m[2].toLowerCase() } : null;
 }
 
+// The same without the @, for someone who writes a name as part of the sentence ("have ne"). Only a name that is nearly there counts,
+// and "open" and "all" never do: they are ordinary words. This only offers the name. Nothing changes until it is picked.
+export function nameBeingTyped(text: string, cursor: number, names: string[]): { start: number; typed: string } | null {
+  const word = /(?:^|[\s(])([a-z][\w.-]*)$/i.exec(text.slice(0, cursor))?.[1].toLowerCase();
+  if (!word || /[\w-]/.test(text[cursor] ?? "")) return null; // in the middle of a word
+  const fits = names.some((tag) => { const name = shortName(tag); return !["open", "all"].includes(tag) && (name === word || (word.length > 3 && name.startsWith(word))); });
+  return fits ? { start: cursor - word.length, typed: word } : null;
+}
+export const shortName = (tag: string) => tag.split(":").at(-1)!;
+
+const LABELS: Record<MentionTag, string> = { chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", open: "Open model", all: "Everyone", claude: "Claude" };
+// "gemini:neon" is shown as "Neon", "all" as "Everyone". Undefined: a model that is not on the list, which stays plain text.
+export function nameLabel(tag: string, lists: ModelLists): string | undefined {
+  const [who, model] = tag.toLowerCase().split(":");
+  if (!model) return LABELS[who as MentionTag];
+  const short = Object.entries(lists[who] ?? {}).find((entry) => entry.some((x) => x.toLowerCase() === model))?.[0];
+  return short && short[0].toUpperCase() + short.slice(1);
+}
+
+// A message as the pieces it is shown in: words, and names that become chips. `tag` is what was written, without the @. Joined again it is the same text.
+export type Piece = { text: string } | { tag: string; label: string };
+export function splitAtNames(text: string, lists: ModelLists): Piece[] {
+  const pieces: Piece[] = [];
+  let from = 0;
+  for (const m of text.matchAll(MENTION)) {
+    const at = m.index + m[1].length, tag = text.slice(at + 1, m.index + m[0].length), label = nameLabel(tag, lists);
+    if (!label) continue;
+    if (at > from) pieces.push({ text: text.slice(from, at) });
+    pieces.push({ tag, label });
+    from = at + 1 + tag.length;
+  }
+  if (from < text.length) pieces.push({ text: text.slice(from) });
+  return pieces;
+}
+
 // What Claude is told when a message carries mentions. `enabled` lists the teammates that can be handed work, `missing` the ones that are switched on but not installed.
 export function mentionInstruction(tags: Set<MentionTag>, enabled: string[], missing: string[] = [], pins: Pins = {}): string {
   if (tags.size === 0) return "";
