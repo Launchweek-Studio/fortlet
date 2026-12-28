@@ -4,6 +4,8 @@
 //   "wait for <file>"   says "So far." and finishes when that file exists
 //   "ask a council"     wants a council of three, which needs the user's OK first
 //   "write <file>: <text>"  makes or changes a file in the folder it works in, once Fortlet allows it (one per line, before any waiting)
+//   "hand over <job>: <what>"  in the main chat of a project: starts a helper chat (one per line). In <what>, ";" stands for a new line
+//   in a helper chat    does what its brief says, runs each "run <command>" (one with "bad" in it fails), and reports back, unless it says "no report"
 //   "ask me"            asks a question with buttons
 //   "run out of credit" says "Half of it." and stops because the key has no credit left
 //   "get stopped"       the safety check stops it twice and Opus 4.8 goes on, in the order the real program did it on 2026-12-22;
@@ -41,11 +43,24 @@ const mayI = (tool_name, input) => new Promise((said) => {
   send({ type: "stream_event", session_id: "pretend", parent_tool_use_id: null, uuid: crypto.randomUUID(), event: { type: "content_block_start", index: 1, content_block: { type: "tool_use", id, name: tool_name, input: {} } } });
   send({ type: "control_request", request_id: id, request: { subtype: "can_use_tool", tool_name, input, tool_use_id: id } });
 }).then((reply) => {
-  if (reply.behavior === "allow") send({ type: "user", session_id: "pretend", uuid: crypto.randomUUID(), parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: reply.toolUseID ?? "", content: "found" }] } });
+  if (reply.behavior === "allow") send({ type: "user", session_id: "pretend", uuid: crypto.randomUUID(), parent_tool_use_id: null, message: { role: "user", content: [{ type: "tool_result", tool_use_id: reply.toolUseID ?? "", content: "found", ...(input.command?.includes("bad") && { is_error: true }) }] } });
   return reply;
 });
 
-async function answer(text) {
+// Uses one of Fortlet's own tools, which live in Fortlet and not in the Claude program.
+const use = async (name, args) => {
+  if ((await mayI(`mcp__fortlet__${name}`, args)).behavior !== "allow") return;
+  const id = crypto.randomUUID();
+  await new Promise((said) => {
+    waiting.set(id, said);
+    send({ type: "control_request", request_id: id, request: { subtype: "mcp_message", server_name: "fortlet", message: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } } });
+  });
+};
+
+async function answer(all) {
+  const helper = all.includes("**Done when**");
+  const asked = all.split("The user's new message:").at(-1).split("**What the user wrote**")[0], handOver = /hand over ([^:\n]+): (.*)/g;
+  const text = helper ? asked : asked.replace(handOver, "");
   send({ type: "system", subtype: "init", apiKeySource: process.env.ANTHROPIC_API_KEY ? "ANTHROPIC_API_KEY" : "none", session_id: "pretend", uuid: crypto.randomUUID(), cwd: process.cwd(), tools: [], mcp_servers: [], model: "pretend", permissionMode: "default", slash_commands: [], output_style: "default", skills: [], plugins: [] });
   if (text.startsWith("Write a title")) { says("Pretend title"); return finish(); }
   for (const [, name, content] of text.matchAll(/write (\S+): (.*)/g)) {
@@ -54,6 +69,9 @@ async function answer(text) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${content}\n`);
   }
+  for (const [, title, what] of helper ? [] : asked.matchAll(handOver)) await use("start_helper", { title, wish: what.replaceAll("; ", "\n"), done_when: "It is there." });
+  const checks = [...(helper ? text : "").matchAll(/^run (.+)$/gm)].map(([, command]) => ({ command, shows: "The page opens" }));
+  for (const { command } of checks) await mayI("Bash", { command });
   const file = /wait for (\S+)/.exec(text)?.[1];
   if (file) {
     says("So far.");
@@ -81,6 +99,7 @@ async function answer(text) {
     if (until) says(" The end.");
   } else if (text.includes("which model")) says(`Asked for ${model}.`);
   else says("A short answer.");
+  if (helper && !text.includes("no report") && !over) await use("report_back", { changed: "Visitors can now send you a message from the page.", checks, finished: true, ...(!checks.length && { open: "Nobody has opened the page yet." }) });
   finish();
 }
 

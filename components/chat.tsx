@@ -1,13 +1,16 @@
 "use client";
 
 import { Fragment, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowUp, BookDown, ChevronDown, FileText, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, BookDown, ChevronDown, CornerUpLeft, FileText, Paperclip, Square, X } from "lucide-react";
 import { conversationSeen, loadConversation, saveToObsidian } from "@/app/actions";
 import { BANNER_TONE, useFreshOnReturn } from "@/components/notices";
 import { HandoffCardView, TEAM } from "@/components/handoff-card";
+import { HelperCard } from "@/components/helper-card";
 import { listenLive, runningIn, useMarks } from "@/components/live";
 import { Markdown } from "@/components/markdown";
+import { MemoryButton } from "@/components/memory-page";
 import { StepsAfter, UndoButton } from "@/components/project-files";
 import { ProjectMenu, useProjectOf } from "@/components/projects";
 import { ProviderDots } from "@/components/provider-dots";
@@ -15,7 +18,7 @@ import { QuestionCard } from "@/components/question-card";
 import { holding } from "@/components/side-by-side-state";
 import { SideBySideSwitch } from "@/components/side-by-side-switch";
 import { toast } from "@/components/toaster";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import { newChatKey, unsentFiles, unsentText } from "@/components/unsent-text";
@@ -33,7 +36,7 @@ import { authorLabel, modelLabel, NAMES, needsOk, okQuestion, OTHERS, safetyLine
 interface Attachment { id: string; name: string; mime: string; previewUrl?: string }
 export interface ChatMessage { id: string; role: "user" | "assistant"; contentMd: string; model?: string | null /* who wrote it, or who it was sent to */; received?: string; attachments?: Attachment[] }
 type Cards = Record<string, HandoffCard>;
-const working = (c: HandoffCard) => c.status === "queued" || c.status === "running" || c.status === "needs_approval";
+const working = (c: HandoffCard) => c.provider !== "helper" && (c.status === "queued" || c.status === "running" || c.status === "needs_approval"); // a helper chat works on its own, so nobody here waits for it
 
 const UserMessage = memo(function UserMessage({ text, attachments }: { text: string; attachments?: Attachment[] }) {
   return (
@@ -65,7 +68,7 @@ const UserMessage = memo(function UserMessage({ text, attachments }: { text: str
 });
 
 // An answer under the name of who wrote it, with each handoff card at the spot where the handoff happened.
-function AssistantMessage({ text, model, asked, lists, received, cards, progress, onCard }: { text: string; model?: string | null; asked?: string | null /* who the message went to */; lists: ModelLists; received?: string; cards: Cards; progress: Record<string, string>; onCard: (card: HandoffCard) => void }) {
+function AssistantMessage({ id, busy, text, model, asked, lists, received, cards, progress, onCard }: { id?: string; busy: boolean; text: string; model?: string | null; asked?: string | null /* who the message went to */; lists: ModelLists; received?: string; cards: Cards; progress: Record<string, string>; onCard: (card: HandoffCard) => void }) {
   const stopped = safetyLine(asked, model);
   return (
     <div className="flex flex-col gap-3">
@@ -73,6 +76,11 @@ function AssistantMessage({ text, model, asked, lists, received, cards, progress
       {splitAtHandoffs(text).map((part, i) => {
         if ("text" in part) return part.text.trim() ? <Markdown key={i}>{part.text}</Markdown> : null;
         const card = cards[part.cardId];
+        if (card?.provider === "helper") {
+          if (id && card.messageId && card.messageId !== id) return <p key={part.cardId} className="text-sm text-muted-foreground">{card.mode} went to a helper chat. Its card is further down, where it reported back.</p>;
+          const ahead = Object.values(cards).filter((c) => c.provider === "helper" && c.createdAt < card.createdAt && (c.status === "running" || c.status === "queued")).at(-1);
+          return <HelperCard key={part.cardId} card={card} ahead={ahead?.mode} busy={busy} onChange={onCard} />;
+        }
         if (card?.provider === "question") return <QuestionCard key={part.cardId} card={card} onChange={onCard} />;
         return card ? <HandoffCardView key={part.cardId} card={card} progress={progress[part.cardId]} onChange={onCard} /> : null;
       })}
@@ -117,6 +125,8 @@ export function Chat(props: {
   const scrolledTo = useRef(0); // the furthest down the chat has been while it followed the end
   const shown = useRef(messages);
   shown.current = messages;
+  const helperAtWork = useRef(false); // a card here says that a helper chat waits or works
+  helperAtWork.current = Object.values(cards).some((c) => c.provider === "helper" && (c.status === "queued" || c.status === "running"));
   const gone = useRef(false); // this page has been left
   const sending = useRef(false); // a message is on its way, so "nothing is being answered" is not news yet
   const changes = useRef(0); // counts what happened, to notice that a saved copy was read too early
@@ -162,6 +172,7 @@ export function Chat(props: {
     else if (e.type === "notice") setNotices((n) => [...n, e.text]);
     else if (e.type === "status") setStatus(e.text);
     else if (e.type === "done") { setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, { ...e.message, received: e.received }])); setStreaming(null); }
+    else if (e.type === "message") setMessages((m) => (m.some((x) => x.id === e.message.id) ? m : [...m, e.message]));
     else if (e.type === "error") { setError(e.message); setCanCarryOn(!!e.carryOn); setStreaming(null); }
   }
 
@@ -169,7 +180,7 @@ export function Chat(props: {
   function hear(id: string, m: LiveMessage) {
     if (m.type === "lost") { wasLost.current = true; setLost(true); return; }
     if (m.type !== "snapshot" && m.conversationId !== id) return;
-    if (m.type !== "event" || ["start", "handoff", "files", "done", "error"].includes(m.event.type)) changes.current++;
+    if (m.type !== "event" || ["start", "handoff", "files", "message", "done", "error"].includes(m.event.type)) changes.current++;
     if (m.type === "event") return handle(m.event);
     if (m.type === "mark") {
       if (!isAnswering(m.mark) && !sending.current) setStreaming(null); // over, also when it was stopped before the first word
@@ -182,7 +193,7 @@ export function Chat(props: {
     if (running) return showRunning(running);
     if (sending.current) return;
     setStreaming(null);
-    if (back || shown.current.at(-1)?.role === "user") void reload(id); // it may have finished while nothing was listening
+    if (back || shown.current.at(-1)?.role === "user" || helperAtWork.current) void reload(id); // it may have finished while nothing was listening
   }
   useEffect(() => {
     gone.current = false;
@@ -353,6 +364,7 @@ export function Chat(props: {
   const busy = streaming !== null;
   const teamBusy = Object.values(cards).some(working); // a working card is its own status line
   const empty = messages.length === 0 && !busy;
+  const isMain = !!project && project.mainChatId === conversationId;
 
   return (
     <div
@@ -389,6 +401,8 @@ export function Chat(props: {
           </DropdownMenuContent>
         </DropdownMenu>
         {project && <ProjectMenu project={project} />}
+        {project && <MemoryButton projectId={project.id} small={!!panel} />}
+        {project?.mainChatId && !isMain && <Link href={`/c/${project.mainChatId}`} className={buttonVariants({ variant: "ghost" })}><CornerUpLeft className="text-muted-foreground" /> Main chat</Link>}
         <div className={`ml-auto flex items-center ${panel ? "" : "gap-2"}`}>
           {!panel && <SideBySideSwitch chat={conversationId} className="hidden md:inline-flex" />}
           {!panel && <ProviderDots />}
@@ -429,7 +443,7 @@ export function Chat(props: {
           <div className="flex h-full items-center justify-center px-4 text-center">
             <div>
               <h1 className="text-2xl font-semibold">{project ? `What shall we build in ${project.name}?` : "What can I help with?"}</h1>
-              <p className="mt-2 text-muted-foreground">{project ? "Say it in your own words. Claude makes the files and runs what is needed, only in this project's folder, and you can undo it." : alone ? `${NAMES[whoIs(model)]} answers here, on its own.` : "Claude answers, and brings in ChatGPT, Gemini or Grok when they are the better tool."}</p>
+              <p className="mt-2 text-muted-foreground">{isMain ? "This is the main chat of your project: you can stay in it. Claude answers here, sends helper chats to do the bigger jobs, and they report back. You can undo each job." : project ? "Say it in your own words. Claude makes the files and runs what is needed, only in this project's folder, and you can undo it." : alone ? `${NAMES[whoIs(model)]} answers here, on its own.` : "Claude answers, and brings in ChatGPT, Gemini or Grok when they are the better tool."}</p>
               <p className="mt-1 text-sm text-muted-foreground">{alone ? "Type @ to let another AI answer one message." : "Type @ to pick who does the work."} Attach files with the paperclip.</p>
             </div>
           </div>
@@ -443,11 +457,11 @@ export function Chat(props: {
               </Fragment>
             ) : (
               <Fragment key={m.id}>
-                <AssistantMessage text={m.contentMd} model={m.model} asked={messages.findLast((x, j) => j < i && x.role === "user")?.model} lists={lists} received={m.received} cards={cards} progress={progress} onCard={putCard} />
+                <AssistantMessage id={m.id} busy={busy} text={m.contentMd} model={m.model} asked={messages.findLast((x, j) => j < i && x.role === "user")?.model} lists={lists} received={m.received} cards={cards} progress={progress} onCard={putCard} />
                 {project && <StepsAfter steps={steps} question={messages[i - 1]?.id} disabled={busy} />}
               </Fragment>
             ))}
-            {busy && streaming && <AssistantMessage text={streaming} model={writer} asked={messages.findLast((m) => m.role === "user")?.model} lists={lists} cards={cards} progress={progress} onCard={putCard} />}
+            {busy && streaming && <AssistantMessage busy={busy} text={streaming} model={writer} asked={messages.findLast((m) => m.role === "user")?.model} lists={lists} cards={cards} progress={progress} onCard={putCard} />}
             {busy && !teamBusy && (status || !streaming) && <p className="animate-pulse text-muted-foreground">{status || "Thinking…"}</p>}
           </div>
         )}

@@ -9,7 +9,7 @@ import { whoIs } from "@/lib/who-answers";
 // The folder inside the vault.
 export const VAULT_FOLDER = "Fortlet";
 
-const NAMES: Record<string, string> = { chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", open: "Open model", claude: "Claude" };
+const NAMES: Record<string, string> = { chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok", open: "Open model", claude: "Claude", helper: "Helper chat:" };
 const MODES: Record<string, string> = {
   text: "second opinion", image: "image", image_edit: "image edit", research: "research",
   long_context: "long documents", x_search: "X search", chat: "chat", council: "council answer", text_job: "text job",
@@ -106,7 +106,7 @@ export function buildNote(
       if (!sources.has(s.url)) sources.set(s.url, `- [${(s.title || s.url).replace(/[[\]]/g, "")}](${s.url})${s.date ? ` (${s.date})` : ""}`);
     }
   }
-  const providers = new Set([...messages.map((m) => whoIs(m.model)), ...real.map((h) => h.provider)]);
+  const providers = new Set([...messages.map((m) => whoIs(m.model)), ...real.filter((h) => h.provider !== "helper").map((h) => h.provider)]);
   return [
     "---",
     `title: ${JSON.stringify(conversation.title)}`,

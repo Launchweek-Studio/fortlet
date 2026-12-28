@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
 import { access, chmod, constants, lstat, mkdir, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { and, asc, eq, gte, isNotNull, sql } from "drizzle-orm";
-import { db } from "./db/queries";
+import { and, eq, gte, isNotNull } from "drizzle-orm";
+import { db, inOrder, LISTED, stepsOf, type FileChange } from "./db/queries";
 import { fileSteps, type FileStep, type Project } from "./db/schema";
 import { getProject, isBusy, listProjects, real, takeTurn, undoFolder, updateProject } from "./projects";
+
+export { stepView, stepViews, type FileChange, type StepView } from "./db/queries";
 
 // Undo works with copies of the project, kept in a Git folder of Fortlet's own (data/undo). The project's own Git history is never touched.
 
@@ -15,9 +17,6 @@ const BIG = GB;
 const SMALLEST_LEFT_OUT = 1024 ** 2; // leaving out files smaller than this would leave out the app itself
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const KEEP_BYTES = 5 * GB; // for all projects together
-const LISTED = 200; // changed files named in the chat. The count is always complete
-
-export type FileChange = { path: string; change: "new" | "changed" | "deleted" };
 
 const SETTINGS = [
   "core.fileMode=true", "core.symlinks=true", "core.ignoreCase=false", "core.precomposeUnicode=false", "core.protectHFS=false", "core.protectNTFS=false",
@@ -154,8 +153,6 @@ export async function finishStep(p: Project, step: FileStep, limit?: number): Pr
 
 export const forgetStep = (id: string) => db.delete(fileSteps).where(eq(fileSteps.id, id)).run(); // its copies go with the next clean-up
 export const getStep = (id: string) => db.select().from(fileSteps).where(eq(fileSteps.id, id)).get();
-const inOrder = [asc(fileSteps.createdAt), asc(sql`rowid`)];
-const stepsOf = (conversationId: string) => db.select().from(fileSteps).where(eq(fileSteps.conversationId, conversationId)).orderBy(...inOrder).all();
 
 export interface UndoPlan {
   now: string; // the copy this was worked out from. A different one means something changed since
@@ -314,10 +311,3 @@ export async function tidyCopies(p: Project, keepBytes = KEEP_BYTES) {
     finally { leaveLine(); }
   }
 }
-
-// What the chat page shows of a step.
-export interface StepView { id: string; messageId: string; kind: FileStep["kind"]; files: FileChange[]; fileCount: number; notCovered: string[]; createdAt: number; canUndo: boolean; unfinished: boolean }
-export const stepView = (s: FileStep): StepView => ({
-  id: s.id, messageId: s.messageId, kind: s.kind, files: JSON.parse(s.filesJson), fileCount: s.fileCount, notCovered: (JSON.parse(s.notCoveredJson) as string[]).slice(0, LISTED), createdAt: s.createdAt, canUndo: !!s.before, unfinished: !s.after,
-});
-export const stepViews = (conversationId: string) => stepsOf(conversationId).map(stepView);

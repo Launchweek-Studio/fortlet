@@ -6,6 +6,7 @@ import { NAMES, whoIs, type Who } from "@/lib/who-answers";
 import { asData } from "./prompt";
 
 const ROOM = 60_000; // characters, about 10,000 words
+export const LATEST = 16_000; // for the main chat of a project, which has its memory page for everything older
 const FOUND = 600; // of what each teammate found
 const TEAM: Record<string, string> = { ...NAMES, grok: "Grok", open: "The open model", question: "The user, answering a question of yours on a card" };
 
@@ -13,29 +14,32 @@ type Files = { id: string; name: string }[];
 const filesOf = (m: Message): Files | undefined => (m.attachmentsJson ? (JSON.parse(m.attachmentsJson) as Files).map(({ id, name }) => ({ id, name })) : undefined);
 
 export function toLines(messages: Message[], handoffs: Delegation[]): string[] {
+  // What became of a helper chat is told in every case: also that it is still at work, or was stopped.
+  const helperJob = (d: Delegation) => ({ by: `A helper chat, for the job "${d.mode}"`, state: d.status === "needs_answer" ? "waits for the user" : d.status, text: d.resultText?.slice(0, 3 * FOUND) ?? d.error ?? "" });
   return messages.map((m) => {
+    const helpers = handoffs.filter((d) => d.messageId === m.id && d.provider === "helper").map(helperJob);
     const found = handoffs.filter((d) => d.messageId === m.id && (d.status === "done" || d.status === "answered") && d.resultText && TEAM[d.provider]).map((d) => ({ by: TEAM[d.provider], text: d.provider === "question" ? d.resultText! : d.resultText!.slice(0, FOUND) }));
-    return asData({ from: m.role === "user" ? "the user" : NAMES[whoIs(m.model)], text: withoutHandoffs(m.contentMd).trim(), files: filesOf(m), found: found.length ? found : undefined });
+    return asData({ from: m.role === "user" ? "the user" : NAMES[whoIs(m.model)], text: withoutHandoffs(m.contentMd).trim(), files: filesOf(m), found: found.length + helpers.length ? [...found, ...helpers] : undefined });
   });
 }
 
 // Whole messages only: the latest answer (always, and it takes at most half the room, so a giant one does not push out the rest),
 // then the user's very first request, which says what the chat is about, then the others from newest to oldest as far as they fit.
-function choose(messages: Message[], lines: string[]): Set<number> {
+function choose(messages: Message[], lines: string[], all = ROOM): Set<number> {
   const kept = new Set<number>();
-  let room = ROOM;
+  let room = all;
   for (const i of [messages.findLastIndex((m) => m.role === "assistant"), messages.findIndex((m) => m.role === "user"), ...messages.map((_, i) => messages.length - 1 - i)]) {
     if (i < 0 || kept.has(i) || (kept.size && lines[i].length > room)) continue;
-    room -= kept.size ? lines[i].length : Math.min(lines[i].length, ROOM / 2);
+    room -= kept.size ? lines[i].length : Math.min(lines[i].length, all / 2);
     kept.add(i);
   }
   return kept;
 }
 
 // `missed`: this AI knows the chat up to here, and these are only messages after that. It says why the AI has not seen them.
-export function savedChat(messages: Message[], reader: Who, missed?: string): { text: string; left: number } {
+export function savedChat(messages: Message[], reader: Who, missed?: string, room?: number): { text: string; left: number } {
   if (!messages.length) return { text: "", left: 0 };
-  const lines = toLines(messages, getDelegations(messages[0].conversationId)), kept = choose(messages, lines);
+  const lines = toLines(messages, getDelegations(messages[0].conversationId)), kept = choose(messages, lines, room);
   const block: string[] = [];
   let gap = 0;
   for (const [i, line] of lines.entries()) {

@@ -42,5 +42,9 @@ export function listenLive(listener: (m: LiveMessage) => void): () => void {
 // The answer being written in a chat right now, as far as this page knows.
 export const runningIn = (conversationId: string) => state.running.get(conversationId);
 
+// What another chat on this page is doing, and its cards. Each changes only when that does, not with every word.
+export const useRunningStatus = (conversationId: string) => useSyncExternalStore(listenLive, () => state.running.get(conversationId)?.status, () => undefined);
+export const useRunningCards = (conversationId: string) => useSyncExternalStore(listenLive, () => state.running.get(conversationId)?.cards, () => undefined);
+
 const NO_MARKS: Record<string, Mark> = {};
 export const useMarks = () => useSyncExternalStore(listenLive, () => state.marks, () => NO_MARKS);

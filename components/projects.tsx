@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 
-export interface ProjectItem { id: string; name: string; folder: string; freedom: "free" | "ask"; sites: string[]; undoBytes: number }
+export interface ProjectItem { id: string; name: string; folder: string; freedom: "free" | "ask"; sites: string[]; undoBytes: number; mainChatId: string | null }
 
 // Which chat belongs to which project, for every chat on the page. The layout keeps this up to date.
 const Projects = createContext<{ projects: ProjectItem[]; chats: Record<string, string> }>({ projects: [], chats: {} });

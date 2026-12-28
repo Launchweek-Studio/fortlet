@@ -211,6 +211,18 @@ A project is one folder on your Mac. In a chat that belongs to a project, Claude
 
 In both, Claude can search the web without asking, and the words it searches for can come from your project. Opening a page on a new website asks first.
 
+**The main chat.** Each new project starts with one main chat. For a project you already had, press "Start a main chat" in the sidebar; your old chats stay as they are.
+
+- You ask for everything there. A question or a tiny change is done in the main chat itself. For real work, Claude starts a **helper chat** with a short brief, and you can keep talking meanwhile. While a helper works, the main chat can look at the files but not change them.
+- **A card** in the main chat shows how the helper is doing. If it has a question, you answer it on the card. **Open** shows the helper's whole chat, **Stop** ends it, and **Do it here** stops the helper and lets the main chat do the work itself.
+- **The report.** When the helper is done, the card says what changed, how it was checked and what is still open. Fortlet keeps its own record of the commands that ran. A check that never ran cannot be in the report, and one that failed is shown as failed. It does not judge whether a check was a good one.
+- **Undo this job** puts back everything that helper did.
+- One helper works at a time in a project. The next job waits in line. If Fortlet closes in the middle, the card says so, and you can carry on from there.
+
+**The memory page** (the Memory button at the top of the main chat) holds the goal, the plan, the decisions and what is done. The main chat reads this page and the latest messages before each answer, and not the whole old talk. So what is not on the page can be forgotten in a long chat. Claude keeps it up to date, and you can correct it. If your project has a file called `The plan.md`, that file is the plan.
+
+A helper reads the files of your project again, so a job in a helper chat can cost more than the same job in one chat. What it costs is counted in its own chat.
+
 **The fence.** macOS keeps the commands that Claude runs inside the project, and Fortlet checks each file that Claude wants to open or change itself.
 
 - The rest of your home folder is closed, and so are other accounts on this Mac, other disks, and Fortlet's own chats and keys. What stays open to read is what belongs to the Mac itself and to installed programs, with their settings and logs. If the fence cannot be put up, Claude does not start.
@@ -305,6 +317,7 @@ Fortlet uses only the keys in `.env.local`, also when another key is set for you
 | `config/providers.yaml` | The teammate list: who is switched on, what each is good at, and the models you can pick for ChatGPT and Gemini. Editable in Settings. |
 | `prompts/orchestrator.md` | Claude's instructions: when to hand work off, and how to write its answers. Change it to your taste. |
 | `prompts/project.md` | What Claude is told besides, when it builds in a project. |
+| `prompts/main-chat.md`, `prompts/helper-chat.md` | What the main chat of a project and its helper chats are told: when to start a helper, and how to report. |
 | `app/`, `components/`, `lib/` | The app itself: pages, on-screen pieces, and the logic (one file per teammate in `lib/providers/`). |
 | `tests/` | The automatic checks and the stand-in tools they use. |
 

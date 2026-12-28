@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdirSync, realpathSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
-import { and, asc, eq, isNull, notExists } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, notExists } from "drizzle-orm";
 import { dataDir } from "./data-dir";
 import { createConversation, db } from "./db/queries";
 import { conversations, messages, projects, type Project } from "./db/schema";
@@ -17,7 +17,7 @@ export const beforeCommandsFile = (projectId: string) => dataDir("undo", `${proj
 
 export const listProjects = () => db.select().from(projects).orderBy(asc(projects.name)).all();
 export const getProject = (id: string) => db.select().from(projects).where(eq(projects.id, id)).get();
-export function updateProject(id: string, patch: Partial<Pick<Project, "freedom" | "sitesJson" | "leaveOutFrom" | "undoBytes">>) {
+export function updateProject(id: string, patch: Partial<Pick<Project, "freedom" | "sitesJson" | "leaveOutFrom" | "undoBytes" | "memoryJson" | "mainChatId">>) {
   db.update(projects).set(patch).where(eq(projects.id, id)).run();
 }
 export const projectChats = (id: string) => db.select({ id: conversations.id }).from(conversations).where(eq(conversations.projectId, id)).all().map((c) => c.id);
@@ -115,10 +115,19 @@ export async function removeProject(id: string) {
   } finally { leaveLine(); }
 }
 
+// The one chat that sends out helper chats. A project from before there was one gets it here, and its other chats stay as they are.
+export function mainChat(projectId: string, model: string): string {
+  const p = getProject(projectId)!;
+  if (p.mainChatId) return p.mainChatId;
+  const { id } = createConversation(model, p.id, `Main chat: ${p.name}`);
+  updateProject(p.id, { mainChatId: id });
+  return id;
+}
+
 // A new chat in a project is saved right away, so it can be opened anywhere. An unused one is used first.
 export function newProjectChat(projectId: string, model: string): string {
   const unused = db.select({ id: conversations.id }).from(conversations)
-    .where(and(eq(conversations.projectId, projectId), isNull(conversations.sdkSessionId), notExists(db.select().from(messages).where(eq(messages.conversationId, conversations.id))))).get();
+    .where(and(eq(conversations.projectId, projectId), isNull(conversations.sdkSessionId), ne(conversations.id, getProject(projectId)?.mainChatId ?? ""), notExists(db.select().from(messages).where(eq(messages.conversationId, conversations.id))))).get();
   return unused?.id ?? createConversation(model, projectId).id;
 }
 

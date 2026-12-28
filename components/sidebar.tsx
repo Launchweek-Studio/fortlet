@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Activity, BarChart3, ChevronRight, Columns2, FolderOpen, FolderPlus, Library, Menu, Moon, MoreHorizontal, Pencil, Plus, Rows2, Search, Settings, Sun, Trash2, X } from "lucide-react";
-import { conversationCost, forgetProject, newChatInProject, removeConversation, renameConversation } from "@/app/actions";
+import { Activity, BarChart3, ChevronRight, Columns2, FolderOpen, FolderPlus, Library, Menu, MessagesSquare, Moon, MoreHorizontal, Pencil, Plus, Rows2, Search, Settings, Sun, Trash2, X } from "lucide-react";
+import { conversationCost, forgetProject, newChatInProject, openMainChat, removeConversation, renameConversation } from "@/app/actions";
 import { ChatMark } from "@/components/chat-mark";
 import { listenLive, useMarks } from "@/components/live";
 import { NewProject, type ProjectItem } from "@/components/projects";
@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { panelsOf } from "@/lib/layout";
 import { cn } from "@/lib/utils";
 
-export interface SidebarItem { id: string; title: string; updatedAt: number; projectId: string | null }
+export interface SidebarItem { id: string; title: string; updatedAt: number; projectId: string | null; helper: boolean /* made by the main chat of its project */ }
 
 const PAGES = [
   { href: "/models", label: "Model library", Icon: Library },
@@ -31,6 +31,18 @@ function groupOf(time: number, startOfToday: number) {
   if (time >= startOfToday - DAY) return "Yesterday";
   if (time >= startOfToday - 7 * DAY) return "Last 7 days";
   return "Older";
+}
+
+// The helper chats of a project, folded away unless one of them is at work or open: their reports are in the main chat.
+function Helpers({ chats, shown, row }: { chats: SidebarItem[]; shown: (c: SidebarItem) => boolean; row: (c: SidebarItem) => React.ReactNode }) {
+  const [all, setAll] = useState(false);
+  if (!chats.length) return null;
+  return (
+    <>
+      <li><button type="button" aria-expanded={all} className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left text-xs text-muted-foreground hover:bg-sidebar-accent" onClick={() => setAll(!all)}><ChevronRight className={cn("size-3.5 shrink-0", all && "rotate-90")} aria-hidden /> Helper chats ({chats.length})</button></li>
+      {chats.filter((c) => all || shown(c)).map(row)}
+    </>
+  );
 }
 
 export function Sidebar({ conversations, projects }: { conversations: SidebarItem[]; projects: ProjectItem[] }) {
@@ -152,6 +164,11 @@ export function Sidebar({ conversations, projects }: { conversations: SidebarIte
     setClosed((all) => all.filter((id) => id !== p.id));
     goMade(chat);
   }
+  async function mainChatOf(p: ProjectItem) {
+    const chat = await openMainChat(p.id).catch(() => null);
+    if (chat) goMade(chat);
+    else toast(`Could not open the main chat of ${p.name}. Try again.`);
+  }
   async function removeFromFortlet(p: ProjectItem) {
     setRemoving(null);
     const problem = await forgetProject(p.id).catch(() => "Could not reach Fortlet. Try again.");
@@ -162,6 +179,7 @@ export function Sidebar({ conversations, projects }: { conversations: SidebarIte
   const startOfToday = new Date().setHours(0, 0, 0, 0);
   const wanted = search.trim().toLowerCase(), fits = (text: string) => text.toLowerCase().includes(wanted);
   const inProjects = projects.map((p) => ({ p, chats: conversations.filter((c) => c.projectId === p.id && (fits(c.title) || fits(p.name))) })).filter((g) => !wanted || g.chats.length || fits(g.p.name));
+  const isMain = (c: SidebarItem) => projects.some((p) => p.mainChatId === c.id);
   const loose = conversations.filter((c) => !c.projectId && fits(c.title));
   const shown = [...inProjects.flatMap((g) => g.chats), ...loose]; // in the order of the list
 
@@ -201,6 +219,7 @@ export function Sidebar({ conversations, projects }: { conversations: SidebarIte
       ) : (
         <>
           <Link href={`/c/${c.id}`} aria-current={current === c.id ? "true" : undefined} onClick={instead(() => go(c.id))} onDragStart={(e) => e.dataTransfer.setData(DRAG_CHAT, c.id)} className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-sm">
+            {isMain(c) && <MessagesSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
             <span className="min-w-0 flex-1 truncate">{c.title}</span>
             <ChatMark mark={marks[c.id]} />
           </Link>
@@ -291,7 +310,14 @@ export function Sidebar({ conversations, projects }: { conversations: SidebarIte
                     </div>
                   </div>
                 )}
-                {open && <ul className="pl-3">{chats.map(row)}</ul>}
+                {open && (
+                  <ul className="pl-3">
+                    {chats.filter(isMain).map(row)}
+                    {!p.mainChatId && !wanted && <li><button type="button" title="One chat for the whole project. It sends out helper chats to do the work" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-sidebar-accent" onClick={() => mainChatOf(p)}><MessagesSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden /> Start a main chat</button></li>}
+                    {chats.filter((c) => !isMain(c) && !c.helper).map(row)}
+                    {wanted ? chats.filter((c) => c.helper).map(row) : <Helpers chats={chats.filter((c) => c.helper)} shown={(c) => !!marks[c.id] || c.id === current} row={row} />}
+                  </ul>
+                )}
               </section>
             );
           })}
