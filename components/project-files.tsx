@@ -20,14 +20,15 @@ async function ask<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 // Undo can be clicked where there is something to put back: in this answer, or in one after it.
-export function UndoButton({ steps, question, disabled }: { steps: StepView[]; question: string; disabled: boolean }) {
+// job: on the card of a helper chat, where it covers the whole job.
+export function UndoButton({ steps, question, disabled, job }: { steps: StepView[]; question: string; disabled: boolean; job?: boolean }) {
   const [open, setOpen] = useState(false);
   const at = steps.findIndex((s) => s.messageId === question && s.kind === "answer");
   if (at < 0 || !steps[at].canUndo || !steps.slice(at).some((s) => s.fileCount > 0 || s.unfinished)) return null;
   return (
     <>
-      <Button variant="ghost" size="xs" className="-mt-4 self-end text-muted-foreground" disabled={disabled} title={disabled ? "Wait until Claude is done" : "Put the files back to how they were before this message"} onClick={() => setOpen(true)}><Undo2 /> Undo from here</Button>
-      {open && <UndoDialog step={steps[at]} onClose={() => setOpen(false)} />}
+      <Button {...(job ? { variant: "outline", size: "sm" } : { variant: "ghost", size: "xs", className: "-mt-4 self-end text-muted-foreground" })} disabled={disabled} title={disabled ? "Wait until Claude is done" : `Put the files back to how they were before this ${job ? "job" : "message"}`} onClick={() => setOpen(true)}><Undo2 /> {job ? "Undo this job" : "Undo from here"}</Button>
+      {open && <UndoDialog step={steps[at]} job={job} onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -100,7 +101,7 @@ function ChangedFile({ step, file }: { step: StepView; file: FileChange }) {
 }
 
 // Shows what an undo will do before it does anything.
-function UndoDialog({ step, onClose }: { step: StepView; onClose: () => void }) {
+function UndoDialog({ step, job, onClose }: { step: StepView; job?: boolean; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [plan, setPlan] = useState<UndoPlan>(), [problem, setProblem] = useState(""), [moved, setMoved] = useState(false), [busy, setBusy] = useState(false);
   const again = step.kind === "undo", url = `/api/steps/${step.id}`;
@@ -121,16 +122,16 @@ function UndoDialog({ step, onClose }: { step: StepView; onClose: () => void }) 
   const nothing = plan && plan.files.length === 0;
   return (
     <dialog ref={dialog} onClose={onClose} aria-labelledby={`undo-${step.id}`} className="m-auto w-[30rem] max-w-[calc(100vw-2rem)] rounded-xl border bg-popover p-4 text-sm text-popover-foreground shadow-lg backdrop:bg-black/50">
-      <h2 id={`undo-${step.id}`} className="text-base font-semibold">{again ? "Bring it back" : "Undo from here"}</h2>
+      <h2 id={`undo-${step.id}`} className="text-base font-semibold">{again ? "Bring it back" : job ? "Undo this job" : "Undo from here"}</h2>
       {!plan && !problem && <p className="mt-2 animate-pulse text-muted-foreground">Looking at the files…</p>}
       {plan && (
         <div className="mt-2 flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
           {moved && <p role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">Something in the folder changed in the meantime, so nothing was done yet. This is the new list.</p>}
           {plan.files.some((f) => /-(wal|shm)$/.test(f.path) && f.change !== "new") && <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">This changes your app&apos;s database. If the app is running, stop it first. Otherwise what you enter in it afterwards can be lost.</p>}
           {plan.unsure && <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">Fortlet closed during an answer, so it cannot tell Claude&apos;s changes from yours here. Look for files you changed yourself: this would undo those too.</p>}
-          {nothing && plan.notCovered.length > 0 ? <p>There is nothing that undo can put back.</p> : nothing ? <p>There is nothing to put back. The files Claude changed are already {again ? "the way they were" : "how they were before this message"}{plan.kept.length + plan.lost.length > 0 && ", or you changed them yourself"}.</p> : (
+          {nothing && plan.notCovered.length > 0 ? <p>There is nothing that undo can put back.</p> : nothing ? <p>There is nothing to put back. The files Claude changed are already {again ? "the way they were" :  `how they were before this ${job ? "job" : "message"}`}{plan.kept.length + plan.lost.length > 0 && ", or you changed them yourself"}.</p> : (
             <div>
-              <p>{again ? `This brings back what you undid. ${count(plan.files.length)}:` : `Files go back to how they were before this message. This undoes what Claude did here and in every answer after it in this chat. What you or your app changed in the folder while Claude was working is undone too. ${count(plan.files.length)}:`}</p>
+              <p>{again ? `This brings back what you undid. ${count(plan.files.length)}:` : `Files go back to how they were before this ${job ? "job. This undoes everything its helper chat did" : "message. This undoes what Claude did here and in every answer after it in this chat"}. What you or your app changed in the folder while Claude was working is undone too. ${count(plan.files.length)}:`}</p>
               <ul className="mt-1 max-h-48 overflow-y-auto rounded-lg border p-2" aria-label="Files that change">
                 {plan.files.map((f) => <li key={f.path}><span className="break-all">{f.path}</span> <span className="text-muted-foreground">{BACK[f.change]}</span></li>)}
               </ul>

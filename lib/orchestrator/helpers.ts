@@ -206,6 +206,7 @@ function endJob(id: string, job: Job, c: Conversation, question: string, stopped
 // The report belongs at the end of the main chat, also when the talk there went on. The card moves there: its old place only names it.
 function comeBack(id: string) {
   const row = getDelegation(id)!, main = getConversation(row.conversationId)!;
+  if (row.helperChatId) { updateConversation(row.helperChatId, { unseen: null }); announceMark(row.helperChatId); } // the news is in the main chat
   if (getMessages(main.id).at(-1)?.id !== row.messageId) {
     const message = addMessage({ conversationId: main.id, role: "assistant", contentMd: handoffMarker(id), model: currentModel(main.model) });
     attachDelegationsToMessage([id], message.id);
