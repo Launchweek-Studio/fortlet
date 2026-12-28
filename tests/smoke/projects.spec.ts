@@ -98,7 +98,10 @@ test("asking first shows each change before it happens, and Claude's own questio
   await expect(question.first()).toHaveText("Which color? Blue");
 
   await page.getByRole("button", { name: "Opus 5.6", exact: true }).click(); // only Claude answers in a project
-  await expect(page.getByRole("menuitemradio")).toHaveText(["Fable 5.2", "Opus 5.6", "Sonnet 5.6", "Haiku 5.5"]);
+  const models = page.getByRole("listbox", { name: "Models" }).getByRole("option");
+  await expect(models).toHaveText([/^Fable 5.2/, /^Opus 5.6/, /^Sonnet 5.6/, /^Haiku 5.5/]);
+  await page.getByRole("radio", { name: "ChatGPT, not ready" }).press("Space");
+  await expect(page.getByText("In a project only Claude answers.")).toBeVisible();
   await page.keyboard.press("Escape");
   await say(page, "run out of credit");
   await expect(page.getByText("Half of it.")).toBeVisible();

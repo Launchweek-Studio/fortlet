@@ -1,7 +1,7 @@
 // Switching AI in the middle of a chat, on the screen. Claude, ChatGPT and Gemini are all stand-ins.
 import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
-import { deleteAllChats, signal } from "./several-chats";
+import { deleteAllChats, holds, signal } from "./several-chats";
 
 test.beforeEach(deleteAllChats);
 
@@ -11,8 +11,9 @@ test("Claude, then ChatGPT, then Gemini for one message, then Claude until its c
   const send = async (text: string) => { await box.fill(text); await box.press("Enter"); };
   const pickChatGPT = async () => {
     await menu("Opus 5.6").click();
+    await page.getByRole("radio", { name: "ChatGPT" }).press("Space");
     await expect(page.getByText("Only Claude has the team")).toBeVisible();
-    await page.getByRole("group", { name: "ChatGPT" }).getByRole("menuitemradio", { name: "Its usual model" }).click();
+    await page.getByRole("option", { name: "ChatGPT, its usual model" }).click();
   };
   await page.goto("/");
   await send("My dog is called Biscuit.");
@@ -36,20 +37,21 @@ test("Claude, then ChatGPT, then Gemini for one message, then Claude until its c
 
   // One message for another AI: asked about when it is sent, and the menu stays.
   await box.pressSequentially("@");
-  await expect(page.getByRole("option")).toHaveText([/@gemini.*Answers this one message/, /@claude.*Answers this one message/]);
+  await expect(page.getByRole("option")).toHaveText([/^Gemini.*Answers this one message/, /^Claude.*Answers this one message/]);
   await send("@grok hello");
   await expect(page.getByRole("alert").filter({ hasText: "only Claude can bring in Grok" })).toBeVisible();
-  await expect(box).toHaveValue("@grok hello");
+  await holds(box, "@grok hello");
   await send("@gemini which camera?");
   await expect(question).toContainText("Gemini will get the text of this chat");
-  await expect(box).toHaveValue("@gemini which camera?"); // not sent yet
+  await holds(box, "@gemini which camera?"); // not sent yet
   await question.getByRole("button", { name: "Carry on" }).click();
   await expect(log.getByText("Gemini received all 5 messages.")).toBeVisible();
   await expect(menu("ChatGPT")).toBeVisible();
 
   // Back to Claude without a question. Its credit runs out halfway, and ChatGPT goes on with the same message.
   await menu("ChatGPT").click();
-  await page.getByRole("menuitemradio", { name: "Opus 5.6" }).click();
+  await page.getByRole("radio", { name: "Claude" }).press("Space");
+  await page.getByRole("option", { name: "Claude Opus 5.6" }).click();
   await expect(menu("Opus 5.6")).toBeVisible();
   await send("Now run out of credit");
   await expect(log.getByText("Claude received the 4 messages it missed.")).toBeVisible();

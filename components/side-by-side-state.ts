@@ -48,7 +48,7 @@ const focusBox = (id: string) => requestAnimationFrame(() => {
   if (now().active !== id) return; // the user went to another panel in the meantime
   const el = document.querySelector(`[data-panel="${CSS.escape(id)}"]`);
   el?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  el?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')?.focus();
+  el?.querySelector<HTMLElement>('[role="textbox"][aria-label="Message"]')?.focus();
 });
 export function activate(id: string, withCursor = false) {
   if (now().active !== id) set({ active: id });

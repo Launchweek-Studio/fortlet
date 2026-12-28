@@ -30,7 +30,10 @@ export default function ModelMenu({ open, setOpen, button, anchor, onDone, ...ch
     <Popover.Root
       open={open}
       // A press on the button that opened it closes it there.
-      onOpenChange={(next, why) => { if (!button.current?.contains(why.event?.target as Node)) setOpen(next); }}
+      onOpenChange={(next, why) => {
+        const on = why.event, itself = (x?: EventTarget | null) => !!x && button.current?.contains(x as Node);
+        if (why.reason === "escape-key" || !(itself(on.target) || itself((on as FocusEvent).relatedTarget))) setOpen(next);
+      }}
     >
       <Popover.Portal>
         <Popover.Positioner anchor={anchor} side="top" align="end" sideOffset={8} collisionPadding={8} className="z-50">
@@ -102,7 +105,7 @@ function Menu({ model, onPick, level, onLevel, council, onCouncil, lists, team, 
       <div className="flex w-14 shrink-0 flex-col items-center gap-1 border-r pb-2">
         <fieldset className="contents">
           <legend className="sr-only">Which AI</legend>
-          {(["stars", ...AIS, ...(everyone.length > 1 ? ["council" as const] : [])] as const).map((x) => {
+          {(["stars", ...AIS, ...(council || (everyone.length > 1 && !trouble("claude")) ? ["council" as const] : [])] as const).map((x) => {
             const name = x === "stars" ? "Favourites" : x === "council" ? "Council" : NAMES[x], away = x !== "stars" && x !== "council" && (!here(x) || !!trouble(x));
             return (
               <label key={x} title={away ? `${name}, not ready` : name} className={cn(railItem, x === "stars" && "mb-1 h-12 w-full rounded-none border-b hover:bg-transparent hover:text-foreground has-focus-visible:ring-inset", x === "council" && "mt-3 before:absolute before:-top-2 before:h-px before:w-6 before:bg-border")}>

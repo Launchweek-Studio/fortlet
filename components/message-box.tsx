@@ -20,6 +20,7 @@ export function MessageBox({ ref, value, onChange, onSend, onFiles, names, lists
   const [index, setIndex] = useState(0);
   const refused = useRef(-1); // Escape hides the list for the name being typed
   const past = useRef<Moment[]>([{ text: "", cursor: 0 }]), step = useRef(0), typedAt = useRef(0);
+  const away = useRef(true); // the cursor went elsewhere on the page, and not only to another app
 
   useImperativeHandle(ref, () => ({ focus: () => { box.current?.focus(); putCursor(box.current!, readText(box.current!).text.length); } }), []);
   useEffect(() => { if (autoFocus) box.current?.focus(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -101,6 +102,14 @@ export function MessageBox({ ref, value, onChange, onSend, onFiles, names, lists
   early.current = (e) => {
     if (e.inputType === "historyUndo" || e.inputType === "historyRedo") { e.preventDefault(); goTo(e.inputType === "historyUndo" ? -1 : 1); }
     else if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") { e.preventDefault(); put("\n"); }
+    else if (e.inputType.startsWith("insert") && !e.isComposing) {
+      // A whole text at once, from dictation, a text shortcut or a drop: names in it become chips, and the browser would lose its line breaks.
+      const words = e.data ?? e.dataTransfer?.getData("text/plain") ?? "", [where] = e.getTargetRanges();
+      if (words.length < 2) return;
+      e.preventDefault();
+      if (where) getSelection()!.setBaseAndExtent(where.startContainer, where.startOffset, where.endContainer, where.endOffset);
+      put(words.replace(/\r\n?/g, "\n"));
+    }
     else if (e.inputType.startsWith("delete") && getSelection()?.isCollapsed && removeChip(e.inputType.endsWith("Forward") ? "after" : "before")) e.preventDefault();
   };
   const late = useRef(typed);
@@ -187,7 +196,12 @@ export function MessageBox({ ref, value, onChange, onSend, onFiles, names, lists
         className={cn("min-h-12 w-full overflow-y-auto px-2.5 pt-2 pb-1 text-base break-words whitespace-pre-wrap outline-none empty:before:pointer-events-none empty:before:text-muted-foreground empty:before:content-[attr(data-placeholder)] md:text-sm md:leading-6", className)}
         onKeyDown={key}
         onMouseDown={() => setOffer(null)}
-        onBlur={() => setOffer(null)}
+        onBlur={() => { setOffer(null); away.current = document.activeElement !== box.current; }}
+        onFocus={(e) => {
+          // Coming back by keyboard goes on where the writing stopped. A click says itself where to.
+          if (away.current && !e.currentTarget.matches(":active")) putCursor(e.currentTarget, past.current[step.current].cursor);
+          away.current = false;
+        }}
         onCopy={copy}
         onCut={copy}
         onPaste={(e) => {
